@@ -23,6 +23,7 @@ signature extraction.
 
 ```{r selected-samples}
 selected_samples <- c("L10858", "L8790", "L4618", "L8799", "L9684", "L10351")
+selected_samples <- c("L10858", "L8790", "L4618", "L8799")
 
 filtered_variants <- trace_variants_paired |>
     filter(sampleName_tso500 %in% selected_samples,
@@ -61,6 +62,7 @@ names(vcf_list) <- vapply(vcf_list, function(gr) unique(gr$sample_label), charac
 ```{r mut-matrix}
 mut_mat    <- MutationalPatterns::mut_matrix(vcf_list, ref_genome = "BSgenome.Hsapiens.UCSC.hg19")
 cosmic_sig <- MutationalPatterns::get_known_signatures()
+cosmic_sig <- cosmic_sig[, paste0("SBS", c('1','2','3','5','6','8','9','13','17b','18','20','21','26','30','37','40'))]
 fit_res    <- MutationalPatterns::fit_to_signatures(mut_mat, cosmic_sig)
 ```
 
@@ -119,31 +121,108 @@ MutationalPatterns::plot_96_profile(
         panel.grid.major.x     = element_blank(),
         panel.grid.minor.x     = element_blank()
     )
-ggsave("results/figures/mutational_signatures_trinucleotide_profiles.pdf", plot = last_plot(), width = 9, height = 6)
+ggsave("results/figures/mutational_signatures_trinucleotide_profiles.pdf", plot = last_plot(), width = 7, height = 5)
 ```
+
+```{r signature-colors-etiology}
+sbs_colors <- c(
+    # Clock-like
+    "SBS1"   = "#6B7C93",  # muted steel blue
+    "SBS5"   = "#9AA4B2",  # soft blue-grey
+    "SBS40"  = "#B0B7C3",  # light grey-blue
+    
+    # APOBEC
+    "SBS2"   = "#C06C6C",  # muted red
+    "SBS13"  = "#E08E8E",  # soft coral
+    
+    # HRD / repair-associated
+    "SBS3"   = "#7A8F7A",  # muted green
+    "SBS8"   = "#9FB6A1",  # pale green
+    "SBS18"  = "#6F8F72",  # olive green
+    
+    # MMR-related
+    "SBS6"   = "#8F7A6B",  # warm brown
+    "SBS20"  = "#B08B6A",  # light brown
+    "SBS21"  = "#C7A27C",  # sand
+    "SBS26"  = "#A8937A",  # muted beige
+    
+    # Polymerase / rare
+    "SBS9"   = "#8A7FA6",  # muted purple
+    "SBS30"  = "#B3A6C8",  # light lavender
+    
+    # Tobacco / unknown / others
+    "SBS17b" = "#7FA0B7",  # dusty blue
+    "SBS37"  = "#A0B8C8"   # pale blue
+)
+
+# Proposed aetiologies as curated in COSMIC v3.4; used as legend labels so the
+# signatures can be read biologically rather than by SBS number alone.
+sbs_etiology <- c(
+    "SBS1"   = "SBS1 – Clock-like, 5mC deamination",
+    "SBS5"   = "SBS5 – Clock-like, unknown",
+    "SBS40"  = "SBS40 – Unknown, age-correlated",
+
+    "SBS2"   = "SBS2 – APOBEC3 deaminase",
+    "SBS13"  = "SBS13 – APOBEC3 deaminase",
+
+    "SBS3"   = "SBS3 – Homologous recombination deficiency",
+    "SBS8"   = "SBS8 – Unknown, HRD-associated",
+    "SBS18"  = "SBS18 – Reactive oxygen species damage",
+
+    "SBS6"   = "SBS6 – Mismatch repair deficiency",
+    "SBS20"  = "SBS20 – POLD1 + mismatch repair deficiency",
+    "SBS21"  = "SBS21 – Mismatch repair deficiency",
+    "SBS26"  = "SBS26 – Mismatch repair deficiency",
+
+    "SBS9"   = "SBS9 – Polymerase eta (POLH) hypermutation",
+    "SBS30"  = "SBS30 – Base excision repair deficiency (NTHL1)",
+
+    "SBS17b" = "SBS17b – Unknown, oxidative dNTP damage / 5-FU",
+    "SBS37"  = "SBS37 – Unknown"
+)
+```
+
 
 ## Mutational signature contributions
 
 ```{r contributions-relative}
-MutationalPatterns::plot_contribution(
-    fit_res$contribution,
-    coord_flip = TRUE,
-    mode       = "relative"
-) +
+contributions_relative <- fit_res$contribution |>
+    as.data.frame() |>
+    tibble::rownames_to_column("signature") |>
+    tidyr::pivot_longer(-signature, names_to = "sample", values_to = "contribution") |>
+    group_by(sample) |>
+    mutate(relative_contribution = contribution / sum(contribution)) |>
+    group_by(signature) |>
+    filter(sum(contribution) > 0) |>
+    ungroup() |>
+    # order signatures by aetiology group so the legend groups biologically
+    mutate(signature = factor(signature, levels = names(sbs_etiology)))
+
+contributions_relative |>
+    ggplot(aes(x = sample, y = relative_contribution, fill = signature)) +
+    geom_col(color = "black", linewidth = 0.2, width = 0.7) +
+    coord_flip() +
+    scale_x_discrete(limits = rev) +
+    scale_y_continuous(expand = expansion(mult = c(0, 0.02))) +
+    scale_fill_manual(values = sbs_colors, labels = sbs_etiology) +
     labs(
         title = "Relative mutational signature contributions",
         y     = "Relative contribution",
-        x     = "Sample"
+        x     = "Sample",
+        fill  = "Signature (proposed aetiology)"
     ) +
     theme_light() +
     theme(
         plot.title       = element_text(size = 15, face = "bold"),
         axis.title       = element_text(size = 15, face = "bold"),
         axis.text.x      = element_text(size = 10),
+        legend.title     = element_text(size = 10, face = "bold"),
+        legend.text      = element_text(size = 8),
+        legend.key.size  = unit(0.45, "cm"),
         strip.background = element_rect(fill = "lightgray"),
         strip.text       = element_text(color = "black", size = 10)
     )
-ggsave("results/figures/mutational_signatures_contributions_relative.pdf", plot = last_plot(), width = 9, height = 5)
+ggsave("results/figures/mutational_signatures_contributions_relative.pdf", plot = last_plot(), width = 10, height = 5)
 ```
 
 ```{r contributions-table}

@@ -193,6 +193,8 @@ ggsave("results/figures/esr1_alterations_vaf_per_patient.pdf", plot = last_plot(
 ```
 
 ```{r butterfly-chart}
+label_offset <- 19
+
 esr1_butterfly <- esr1_annotated |>
     group_by(arm) |>
     mutate(n_patients_with_esr1 = n_distinct(patnr)) |>
@@ -200,9 +202,17 @@ esr1_butterfly <- esr1_annotated |>
     group_by(arm, n_patients_with_esr1, genelabel, aa_residue) |>
     summarize(n_esr1_mutation = n(), .groups = "drop") |>
     mutate(
-        perc       = n_esr1_mutation / n_patients_with_esr1 * 100,
-        x          = ifelse(arm == "arm_A", perc, -perc),
-        x_labels   = ifelse(arm == "arm_A", perc + 19, -perc - 19),
+        perc = n_esr1_mutation / n_patients_with_esr1 * 100,
+        x    = ifelse(arm == "arm_A", perc, -perc),
+        # labels sit just beyond the end of the bar, except where that would
+        # push them outside the panel — those are placed inside the bar instead
+        label_inside = perc + label_offset > 100,
+        x_labels = case_when(
+            arm == "arm_A" &  label_inside ~  perc - label_offset,
+            arm == "arm_A" & !label_inside ~  perc + label_offset,
+            arm == "arm_B" &  label_inside ~ -perc + label_offset,
+            arm == "arm_B" & !label_inside ~ -perc - label_offset
+        ),
         perc_label = paste0(round(perc), "%")
     ) |>
     ggplot() +

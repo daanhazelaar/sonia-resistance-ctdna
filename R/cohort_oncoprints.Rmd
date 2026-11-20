@@ -1,0 +1,509 @@
+---
+title: "Cohort-wide oncoprints at baseline and progression"
+output: html_document
+date: "2026-11-20"
+---
+
+Two comprehensive oncoprints of the entire ctDNA cohort (n = 35), one at
+baseline and one at progression, combining the three alteration types analysed
+separately elsewhere in this project — somatic SNVs/indels (TSO500), focal copy
+number alterations (TSO500) and chromosome-level copy number alterations
+(ichorCNA, sWGS) — together with per-patient PFS and ctDNA tumor fraction.
+
+Gene rows, patient columns and the patient ordering are identical in both
+figures, so baseline and progression can be compared row by row.
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+knitr::opts_knit$set(root.dir = normalizePath(".."))
+library(dplyr)
+library(ggplot2)
+```
+
+```{r load-data, include=FALSE}
+source("R/load_and_process_data.R")
+dir.create("results/figures", recursive = TRUE, showWarnings = FALSE)
+```
+
+## Parameters
+
+```{r parameters}
+# Row-selection thresholds (number of patients with the alteration, pooled over
+# both timepoints). Lower these to show more rows.
+min_patients_mutation   <- 4
+min_patients_chromosome <- 7
+
+arm_colors <- c("arm_A" = "#4E79A7", "arm_B" = "#F28E2B")
+arm_labels <- c("arm_A" = "Combination (AI + CDK4/6i)", "arm_B" = "Monotherapy (AI)")
+
+# One fill scale is shared by all three blocks; categories never overlap between
+# blocks. Each alteration type gets its own key, as is conventional for an
+# oncoprint. The chromosomal gain/loss hues are those of
+# ichorCNA_copy_number_analysis.Rmd, in their deeper (acquired) shade.
+alteration_colors <- c(
+    "Missense"            = "#4E79A7",
+    "Truncating"          = "#1F3B57",
+    "Inframe indel"       = "#76B7B2",
+    "Multiple mutations"  = "#E15759",
+    "Other"               = "#A8BACC",
+    "Focal amplification" = "#B2182B",
+    "Focal deletion"      = "#2166AC",
+    "Chromosomal gain"    = "#D08159",
+    "Chromosomal loss"    = "#8E6BAF",
+    "Not assessed"        = "#EDEDED"
+)
+
+alteration_levels <- names(alteration_colors)
+
+block_levels <- c(
+    "Somatic mutations",
+    "Focal copy number",
+    "Chromosomal copy number"
+)
+
+timepoint_labels <- c("BL" = "baseline", "PD" = "progression")
+
+# Each figure shows the tumor fraction of its own timepoint only, but keeps the
+# shared colour coding and both legend keys so the two figures stay comparable.
+timepoint_colors     <- c("BL" = "#9EC4DE", "PD" = "#2C5F84")
+timepoint_bar_labels <- c("BL" = "Baseline sample", "PD" = "Progression sample")
+
+# Offset of the percentage labels from the end of the tornado bars
+freq_label_offset <- 13
+```
+
+## Alterations per patient, gene and timepoint
+
+### Somatic mutations
+
+A variant is counted at baseline when it was detected in the baseline sample
+(`diff_variant` is `BL` or `both`) and at progression when it was detected in
+the progression sample (`PD` or `both`). Patients carrying more than one
+qualifying variant in the same gene are shown as multiple mutations.
+
+```{r mutation-alterations}
+mutation_class_rank <- c("Truncating" = 1, "Inframe indel" = 2,
+                         "Missense" = 3, "Other" = 4)
+
+classify_consequence <- function(consequence) {
+    case_when(
+        stringr::str_detect(
+            consequence,
+            "frameshift|stop_gained|stop_lost|splice_donor|splice_acceptor"
+        ) ~ "Truncating",
+        stringr::str_detect(consequence, "inframe")  ~ "Inframe indel",
+        stringr::str_detect(consequence, "missense") ~ "Missense",
+        .default = "Other"
+    )
+}
+
+mutation_alterations <- somatic_tso500_ALL_trace_variants_paired |>
+    distinct(patnr, arm, genename, positionComplete, consequence, diff_variant) |>
+    mutate(
+        BL = diff_variant %in% c("BL", "both"),
+        PD = diff_variant %in% c("PD", "both")
+    ) |>
+    tidyr::pivot_longer(c(BL, PD), names_to = "timepoint", values_to = "detected") |>
+    filter(detected) |>
+    mutate(mutation_class = classify_consequence(consequence)) |>
+    group_by(patnr, arm, timepoint, genename) |>
+    summarize(
+        alteration = ifelse(n() > 1, "Multiple mutations",
+                            mutation_class[which.min(mutation_class_rank[mutation_class])]),
+        .groups    = "drop"
+    ) |>
+    rename(row_id = genename) |>
+    mutate(block = "Somatic mutations")
+```
+
+### Focal copy number alterations
+
+Focal CN calls on the panel cluster into amplicons, so the four 11q13 genes
+(CCND1, FGF19, FGF4 and FGF3, which span a 180 kb window at chr11:69.46-69.64 Mb
+and are called together in 30 of 37 samples with any call among them) are
+collapsed into a single `11q13 amplicon` row, rather than four rows carrying the
+same event. The row is not named after CCND1 because six samples carry the FGF
+calls without it. The remaining rows are canonical endocrine/CDK4/6i resistance
+CN targets.
+
+```{r focal-cn-alterations}
+amplicon_11q13 <- c("CCND1", "FGF3", "FGF4", "FGF19")
+amplicon_11q13_label <- "11q13 amplicon"
+
+focal_cn_rows <- c(
+    amplicon_11q13_label, "MDM4", "FGFR1", "MYC", "RPS6KB1", "ESR1",
+    "PIK3CA", "ERBB2", "AR", "PTEN", "CCNE1", "CDK4", "CDK6"
+)
+
+focal_cn_alterations <- copy_number_genes |>
+    distinct(patnr, arm, timepoint, genename, alt) |>
+    mutate(row_id = ifelse(genename %in% amplicon_11q13, amplicon_11q13_label, genename)) |>
+    filter(row_id %in% focal_cn_rows) |>
+    group_by(patnr, arm, timepoint, row_id) |>
+    summarize(
+        # a collapsed amplicon row showing both calls is reported as amplified
+        alteration = ifelse(any(alt == "duplication"), "Focal amplification", "Focal deletion"),
+        .groups    = "drop"
+    ) |>
+    mutate(block = "Focal copy number")
+```
+
+### Chromosome-level copy number alterations
+
+Per sample the median ichorCNA corrected copy number across each chromosome is
+used, mirroring the chromosomal oncoplot in `ichorCNA_copy_number_analysis.Rmd`
+(including the manual correction for patient 145, chr1). Unlike that figure
+this is computed per timepoint rather than as a baseline-to-progression
+comparison, so baseline and progression carry independent calls.
+
+```{r chromosomal-cn-alterations}
+chromosome_rows_all <- paste0("chr", c(1:22, "X"))
+
+chromosomal_alterations <- estimatesIchorCNA_sonia |>
+    filter(!is.na(Corrected_Call), seqnames %in% chromosome_rows_all) |>
+    group_by(patnr, arm, timepoint, seqnames) |>
+    summarize(median_cn = median(Corrected_Copy_Number), .groups = "drop") |>
+    mutate(median_cn = ifelse(patnr == "145" & seqnames == "chr1", 3, median_cn)) |>
+    mutate(
+        alteration = case_when(
+            median_cn <= 1 ~ "Chromosomal loss",
+            median_cn >= 3 ~ "Chromosomal gain"
+        )
+    ) |>
+    filter(!is.na(alteration)) |>
+    rename(row_id = seqnames) |>
+    mutate(block = "Chromosomal copy number") |>
+    select(patnr, arm, timepoint, row_id, alteration, block)
+
+# Patients without a sWGS sample cannot be called at the chromosomal level
+patients_without_swgs <- setdiff(meta_data$patnr, estimatesIchorCNA_sonia$patnr)
+patients_without_swgs
+```
+
+### Combined alteration table
+
+```{r combined-alterations}
+all_alterations <- bind_rows(
+    mutation_alterations,
+    focal_cn_alterations,
+    chromosomal_alterations
+) |>
+    mutate(
+        block      = factor(block, levels = block_levels),
+        alteration = factor(alteration, levels = alteration_levels)
+    )
+
+all_alterations |> count(block, timepoint, alteration) |> as.data.frame()
+```
+
+## Row selection and ordering
+
+```{r row-definitions}
+mutation_row_order <- mutation_alterations |>
+    distinct(patnr, row_id) |>
+    count(row_id, name = "n_patients") |>
+    filter(n_patients >= min_patients_mutation) |>
+    arrange(desc(n_patients), row_id)
+
+focal_cn_row_order <- focal_cn_alterations |>
+    distinct(patnr, row_id) |>
+    count(row_id, name = "n_patients") |>
+    arrange(desc(n_patients), row_id)
+
+chromosomal_row_order <- chromosomal_alterations |>
+    distinct(patnr, row_id) |>
+    count(row_id, name = "n_patients") |>
+    filter(n_patients >= min_patients_chromosome) |>
+    mutate(chromosome_index = match(row_id, chromosome_rows_all)) |>
+    arrange(chromosome_index) |>
+    select(row_id, n_patients)
+
+row_definitions <- bind_rows(
+    mutation_row_order    |> mutate(block = "Somatic mutations"),
+    focal_cn_row_order    |> mutate(block = "Focal copy number"),
+    chromosomal_row_order |> mutate(block = "Chromosomal copy number")
+) |>
+    mutate(block = factor(block, levels = block_levels)) |>
+    tibble::rowid_to_column("row_order") |>
+    # ESR1 and PIK3CA carry both a mutation and a focal CN row, so the y axis is
+    # keyed on a unique id per block and relabelled with the plain gene name
+    mutate(row_key = paste0(row_order, "__", row_id))
+
+row_key_labels <- setNames(row_definitions$row_id, row_definitions$row_key)
+row_key_levels <- rev(row_definitions$row_key)
+
+# Legend keys are restricted to the classes that actually occur, but the colour
+# of every class stays defined so no tile can render white if the thresholds
+# above are relaxed. Computed over both timepoints, so the two figures of the
+# pair carry an identical legend.
+alterations_shown <- all_alterations |>
+    semi_join(row_definitions, by = join_by(row_id, block)) |>
+    pull(alteration) |>
+    as.character() |>
+    unique()
+
+if (length(patients_without_swgs) > 0) {
+    alterations_shown <- c(alterations_shown, "Not assessed")
+}
+
+alteration_breaks <- intersect(alteration_levels, alterations_shown)
+alteration_breaks
+
+cat("rows per block:\n")
+row_definitions |> count(block) |> as.data.frame()
+cat("total rows:", nrow(row_definitions), "\n")
+```
+
+## Patient annotation: arm, PFS and tumor fraction
+
+Patients are ordered within each arm by decreasing PFS of the treatment line
+that the progression sample was taken at the end of (PFS1), so the PFS bar
+reads as a gradient and genotype can be inspected against outcome.
+
+```{r patient-annotation}
+load("data/clinical_data_sonia.Rdata")
+
+clinical_pfs <- ctdnadatalist[["clinicaldataeenregelperpatient"]] |>
+    mutate(patnr = as.character(patnr)) |>
+    select(patnr, pfs1mth, pfs1event)
+
+tumor_fraction <- tf_estimates_tso500_sampleNames |>
+    distinct(patnr, timepoint, tumorFractionEstimate)
+
+patient_annotation <- meta_data |>
+    distinct(patnr, arm) |>
+    left_join(clinical_pfs, by = join_by(patnr)) |>
+    arrange(arm, desc(pfs1mth)) |>
+    tibble::rowid_to_column("patient_ordering") |>
+    mutate(arm = factor(arm, levels = c("arm_B", "arm_A")))
+
+stopifnot(!any(is.na(patient_annotation$pfs1mth)))
+cat("patients:", nrow(patient_annotation), "| PFS1 events:",
+    sum(patient_annotation$pfs1event), "\n")
+```
+
+## Figure assembly
+
+```{r oncoprint-functions}
+base_theme <- theme_light() +
+    theme(
+        text             = element_text(size = 9, family = "Helvetica", face = "bold"),
+        strip.background = element_rect(fill = "lightgray"),
+        strip.text       = element_text(color = "black", size = 9),
+        axis.title       = element_text(size = 15, face = "bold"),
+        plot.title       = element_text(size = 15, face = "bold")
+    )
+
+# The annotation panels carry a left-hand row strip and an arm column facet,
+# giving them the same gtable column structure as the tile grid below. Without
+# the row strip, patchwork pads the narrower left gutter of these panels and the
+# axis labels end up stranded far from the bars.
+annotation_facet <- function() {
+    facet_grid(panel_label ~ arm, scales = "free_x", space = "free_x",
+               switch = "y", labeller = labeller(arm = arm_labels))
+}
+
+annotation_theme <- function(arm_strips) {
+    base_theme +
+        theme(
+            axis.text.x       = element_blank(),
+            axis.ticks.x      = element_blank(),
+            axis.title.y      = element_blank(),
+            axis.text.y       = element_text(size = 7),
+            strip.placement   = "outside",
+            strip.text.y.left = element_text(size = 10, angle = 90, face = "bold",
+                                             color = "black"),
+            # the arm labels are shown once, above the top panel
+            strip.background.x = if (arm_strips) element_rect(fill = "lightgray") else element_blank(),
+            strip.text.x       = if (arm_strips) element_text(color = "black", size = 9) else element_blank()
+        )
+}
+
+# --- PFS annotation bar ------------------------------------------------------
+build_cohort_pfs_panel <- function() {
+    patient_annotation |>
+        mutate(panel_label = "PFS (months)") |>
+        ggplot(aes(x = reorder(patnr, patient_ordering), y = pfs1mth, fill = arm)) +
+        geom_col(width = 0.7) +
+        annotation_facet() +
+        scale_fill_manual(values = arm_colors, labels = arm_labels, guide = "none") +
+        scale_y_continuous(expand = expansion(mult = c(0, 0.05))) +
+        labs(x = NULL, y = NULL) +
+        annotation_theme(arm_strips = TRUE)
+}
+
+# --- Tumor fraction annotation bar -------------------------------------------
+build_cohort_tf_panel <- function(tp) {
+    tumor_fraction |>
+        left_join(patient_annotation, by = join_by(patnr)) |>
+        mutate(
+            panel_label = "Tumor fraction",
+            timepoint   = factor(timepoint, levels = names(timepoint_colors)),
+            # only this figure's timepoint is shown; the other is drawn at zero
+            # height so that both keys keep their colour in the shared legend
+            tumorFractionEstimate = ifelse(timepoint == tp, tumorFractionEstimate, 0)
+        ) |>
+        ggplot(aes(x = reorder(patnr, patient_ordering), y = tumorFractionEstimate,
+                   fill = timepoint)) +
+        geom_col(position = "identity", width = 0.7) +
+        annotation_facet() +
+        scale_fill_manual(
+            values = timepoint_colors,
+            labels = timepoint_bar_labels,
+            drop   = FALSE
+        ) +
+        scale_y_continuous(expand = expansion(mult = c(0, 0.05))) +
+        labs(x = NULL, y = NULL, fill = "ctDNA sample") +
+        annotation_theme(arm_strips = FALSE)
+}
+
+# --- Oncoprint tile grid -----------------------------------------------------
+build_tile_panel <- function(tp) {
+    alterations_tp <- all_alterations |>
+        filter(timepoint == tp) |>
+        semi_join(row_definitions, by = join_by(row_id, block)) |>
+        select(patnr, row_id, block, alteration)
+
+    tidyr::expand_grid(
+        patient_annotation |> select(patnr, arm, patient_ordering),
+        row_definitions |> select(row_id, block, row_key)
+    ) |>
+        left_join(alterations_tp, by = join_by(patnr, row_id, block)) |>
+        # chromosomal calls require a sWGS sample, which not every patient has
+        mutate(
+            alteration = case_when(
+                is.na(alteration) & block == "Chromosomal copy number" &
+                    patnr %in% patients_without_swgs ~ "Not assessed",
+                .default = as.character(alteration)
+            ),
+            alteration = factor(alteration, levels = alteration_levels)
+        ) |>
+        mutate(row_key = factor(row_key, levels = row_key_levels)) |>
+        ggplot(aes(x = reorder(patnr, patient_ordering), y = row_key)) +
+        geom_tile(aes(fill = alteration), color = "gray85", linewidth = 0.1) +
+        scale_y_discrete(labels = row_key_labels) +
+        scale_fill_manual(values = alteration_colors, breaks = alteration_breaks,
+                          na.value = "white", na.translate = FALSE, drop = FALSE) +
+        facet_grid(block ~ arm, scales = "free", space = "free", switch = "y",
+                   labeller = labeller(arm = arm_labels)) +
+        labs(x = "Patient ID", y = NULL, fill = "Alteration") +
+        base_theme +
+        theme(
+            axis.text.x       = element_text(angle = 45, hjust = 1, size = 8),
+            axis.text.y       = element_text(size = 8),
+            # block labels sit outside the gene names, as panel annotation
+            strip.placement   = "outside",
+            strip.text.y.left = element_text(size = 10, angle = 90, face = "bold",
+                                             color = "black"),
+            panel.grid        = element_blank()
+        )
+}
+
+# --- Per-arm frequency tornado ------------------------------------------------
+build_frequency_panel <- function(tp) {
+    all_alterations |>
+        filter(timepoint == tp) |>
+        semi_join(row_definitions, by = join_by(row_id, block)) |>
+        distinct(patnr, arm, row_id, block) |>
+        count(arm, row_id, block, name = "n_patients") |>
+        # keep rows that are empty at this timepoint, so the panel stays aligned
+        # with the tile grid
+        right_join(
+            tidyr::expand_grid(
+                row_definitions |> select(row_id, block, row_key),
+                arm = c("arm_A", "arm_B")
+            ),
+            by = join_by(row_id, block, arm)
+        ) |>
+        tidyr::replace_na(list(n_patients = 0)) |>
+        mutate(
+            perc = ifelse(arm == "arm_A",
+                          n_patients / n_patients_arm_A * 100,
+                          -n_patients / n_patients_arm_B * 100)
+        ) |>
+        mutate(
+            block   = factor(block, levels = block_levels),
+            row_key = factor(row_key, levels = row_key_levels),
+            perc_label = ifelse(n_patients == 0, NA, paste0(round(abs(perc)), "%")),
+            # labels sit beyond the end of the bar, except where that would push
+            # them outside the panel — those are placed inside the bar instead
+            label_inside = abs(perc) + freq_label_offset > 100,
+            x_label = case_when(
+                arm == "arm_A" &  label_inside ~ perc - freq_label_offset,
+                arm == "arm_A" & !label_inside ~ perc + freq_label_offset,
+                arm == "arm_B" &  label_inside ~ perc + freq_label_offset,
+                arm == "arm_B" & !label_inside ~ perc - freq_label_offset
+            )
+        ) |>
+        ggplot(aes(y = row_key, x = perc, fill = arm)) +
+        geom_col() +
+        geom_text(aes(x = x_label, label = perc_label), size = 2.1, na.rm = TRUE) +
+        geom_vline(xintercept = 0, color = "black", linewidth = 0.3) +
+        coord_cartesian(xlim = c(-100, 100)) +
+        scale_x_continuous(breaks = c(-100, 0, 100), labels = c("100%", "0%", "100%")) +
+        scale_fill_manual(values = arm_colors, guide = "none") +
+        facet_grid(block ~ ., scales = "free_y", space = "free_y") +
+        labs(x = "% Patients", y = NULL) +
+        base_theme +
+        theme(
+            axis.text.x  = element_text(size = 7),
+            axis.text.y  = element_blank(),
+            axis.ticks.y = element_blank(),
+            strip.text.y = element_blank(),
+            panel.grid.minor = element_blank()
+        )
+}
+
+build_oncoprint <- function(tp) {
+    patchwork::wrap_plots(
+        build_cohort_pfs_panel(),
+        build_cohort_tf_panel(tp),
+        build_tile_panel(tp),
+        build_frequency_panel(tp),
+        design = "AAAAAAAAAA##
+                  BBBBBBBBBB##
+                  CCCCCCCCCCDD",
+        heights = c(1.6, 1.6, 12)
+    ) +
+        patchwork::plot_layout(guides = "collect") +
+        patchwork::plot_annotation(
+            title = paste0(
+                "Genomic alterations across the ctDNA cohort at ",
+                timepoint_labels[[tp]], " (n = ", nrow(patient_annotation), ")"
+            ),
+            theme = theme(plot.title = element_text(size = 14, face = "bold"))
+        )
+}
+```
+
+```{r oncoprint-baseline, fig.width=14, fig.height=15}
+oncoprint_baseline <- build_oncoprint("BL")
+oncoprint_baseline
+ggsave("results/figures/cohort_oncoprint_baseline.pdf",
+       plot = oncoprint_baseline, width = 14, height = 15)
+```
+
+```{r oncoprint-progression, fig.width=14, fig.height=15}
+oncoprint_progression <- build_oncoprint("PD")
+oncoprint_progression
+ggsave("results/figures/cohort_oncoprint_progression.pdf",
+       plot = oncoprint_progression, width = 14, height = 15)
+```
+
+## Alteration counts per timepoint
+
+Summary numbers to quote in the figure legend or rebuttal.
+
+```{r alteration-summary}
+all_alterations |>
+    semi_join(row_definitions, by = join_by(row_id, block)) |>
+    group_by(block, timepoint) |>
+    summarize(
+        n_alterations = n(),
+        n_patients    = n_distinct(patnr),
+        .groups       = "drop"
+    ) |>
+    tidyr::pivot_wider(names_from = timepoint,
+                       values_from = c(n_alterations, n_patients)) |>
+    as.data.frame()
+```
