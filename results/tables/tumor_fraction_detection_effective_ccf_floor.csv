@@ -1,0 +1,5 @@
+variant_class,timepoint,n_samples,n_lod_limited,floor_min,floor_median,floor_max
+SNV,Baseline,35,7,3,3,5.5
+Indel/MNV,Baseline,35,24,3,3.6,13.9
+SNV,Progression,35,12,3,3,7.4
+Indel/MNV,Progression,35,24,3,4.5,18.4

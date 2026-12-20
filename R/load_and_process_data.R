@@ -267,12 +267,85 @@ trace_variants_paired <- trace_variants_paired |>
     tf_estimates_tso500_sampleNames,
     by = join_by(patnr, sampleName_tso500, timepoint, arm, sampleName_shWGS, sampleName_fastseq)
   ) |>
+  # CCF at each timepoint uses that timepoint's tumor fraction
+  left_join(
+    tf_estimates_tso500_sampleNames |>
+      distinct(patnr, timepoint, tumorFractionEstimate) |>
+      tidyr::pivot_wider(names_from = timepoint, values_from = tumorFractionEstimate,
+                         names_prefix = "tf_"),
+    by = join_by(patnr)
+  ) |>
   rowwise() |>
   mutate(
-    ccf_BL = estimate_ccf(vaf_BL, cn_BL, tumorFractionEstimate),
-    ccf_PD = estimate_ccf(vaf_PD, cn_PD, tumorFractionEstimate)
+    ccf_BL = estimate_ccf(vaf_BL, cn_BL, tf_BL),
+    ccf_PD = estimate_ccf(vaf_PD, cn_PD, tf_PD)
   ) |>
   ungroup()
+
+# --- Detection filters and variant timing --------------------------------------
+# A call is retained at a timepoint when its VAF is at or above the TSO500 limit
+# of detection (sensitivity) and its CCF exceeds 3% (clonal relevance). A
+# variant called at one timepoint only is labelled acquired (PD) or lost (BL)
+# only when the paired sample had >= 80% power to detect it at the same CCF and
+# showed no sub-threshold support above background; otherwise its timing is
+# "undetermined".
+
+source("./R/functions/variant_timing.R")
+
+trace_variants_paired <- trace_variants_paired |>
+  mutate(
+    lod     = lod_for_type(varianttype),
+    pass_BL = !is.na(vaf_BL) & vaf_BL >= lod & ccf_BL > ccf_filter,
+    pass_PD = !is.na(vaf_PD) & vaf_PD >= lod & ccf_PD > ccf_filter
+  )
+
+sample_names_per_timepoint <- tf_estimates_tso500_sampleNames |>
+  distinct(patnr, timepoint, sampleName_tso500)
+
+single_timepoint_calls <- trace_variants_paired |>
+  filter(diff_variant %in% c("BL", "PD"), status == "Somatic") |>
+  distinct(patnr, positionComplete, chromosome, position, diff_variant,
+           ccf_BL, ccf_PD, cn_BL, cn_PD, tf_BL, tf_PD) |>
+  mutate(
+    timepoint_other = ifelse(diff_variant == "PD", "BL", "PD"),
+    ccf_called      = ifelse(diff_variant == "PD", ccf_PD, ccf_BL),
+    cn_other        = ifelse(diff_variant == "PD", cn_BL, cn_PD),
+    tf_other        = ifelse(diff_variant == "PD", tf_BL, tf_PD)
+  ) |>
+  left_join(sample_names_per_timepoint,
+            by = join_by(patnr, timepoint_other == timepoint)) |>
+  rename(sample_other = sampleName_tso500)
+
+variant_timing <- single_timepoint_calls |>
+  left_join(
+    lookup_gvcf_positions(single_timepoint_calls |>
+                            distinct(sample_other, chromosome, position, positionComplete)),
+    by = join_by(sample_other, positionComplete)
+  ) |>
+  mutate(
+    vaf_expected_other = tf_other * ccf_called / (2 * (1 - tf_other) + tf_other * cn_other),
+    power_other        = detection_power(dp_other, vaf_expected_other, min_alt_reads_primary),
+    background_p       = 1 - pbinom(alt_reads_other - 1, dp_other, background_rate_other),
+    subthreshold_support = !is.na(dp_other) & alt_reads_other >= min_subthreshold_reads &
+      background_p < subthreshold_p,
+    timing_evidence = case_when(
+      is.na(dp_other)                ~ "No coverage in other sample",
+      subthreshold_support           ~ "Sub-threshold reads in other sample",
+      power_other >= power_threshold ~ "Well-powered",
+      .default                       = "Underpowered"
+    ),
+    timing = ifelse(timing_evidence == "Well-powered",
+                    ifelse(diff_variant == "PD", "acquired", "lost"),
+                    "undetermined")
+  ) |>
+  select(patnr, positionComplete, sample_other, tf_other, dp_other, alt_reads_other,
+         background_rate_other, background_p, subthreshold_support, vaf_expected_other, power_other,
+         timing_evidence, timing)
+
+trace_variants_paired <- trace_variants_paired |>
+  left_join(variant_timing |> select(patnr, positionComplete, timing, timing_evidence, power_other),
+            by = join_by(patnr, positionComplete)) |>
+  mutate(timing = ifelse(diff_variant == "both", "maintained", timing))
 
 # --- Filter somatic, protein-altering variants -------------------------------
 
@@ -291,27 +364,30 @@ protein_coding_consequences <- c(
   "intron_variant;splice_donor_variant"
 )
 
-select_somatic_variants <- function(data, diff_filter, ccf_cols) {
+select_somatic_variants <- function(data, diff_filter, pass_cols) {
   data |>
     filter(diff_variant %in% diff_filter, status == "Somatic",
            consequence %in% protein_coding_consequences) |>
     select(patnr, sampleName_tso500, timepoint, arm, genename, diff_variant,
            status, positionComplete, position, proteinchange, varianttype,
            refcall, altcall, consequence, vaf_BL, vaf_PD, cn_BL, cn_PD,
-           ccf_BL, ccf_PD, depth, tumorFractionEstimate) |>
-    filter(if_all(all_of(ccf_cols), \(x) x > 0.03))
+           ccf_BL, ccf_PD, depth, tumorFractionEstimate, timing, timing_evidence,
+           pass_BL, pass_PD) |>
+    filter(if_all(all_of(pass_cols), identity))
 }
 
-somatic_BL   <- select_somatic_variants(trace_variants_paired, "BL", "ccf_BL")
-somatic_PD   <- select_somatic_variants(trace_variants_paired, "PD", "ccf_PD")
+somatic_BL   <- select_somatic_variants(trace_variants_paired, "BL", "pass_BL")
+somatic_PD   <- select_somatic_variants(trace_variants_paired, "PD", "pass_PD")
 somatic_both <- trace_variants_paired |>
   filter(diff_variant == "both", status == "Somatic",
          consequence %in% protein_coding_consequences, timepoint == "PD") |>
   select(patnr, sampleName_tso500, timepoint, arm, genename, diff_variant,
          status, positionComplete, position, proteinchange, varianttype,
          refcall, altcall, consequence, vaf_BL, vaf_PD, cn_BL, cn_PD,
-         ccf_BL, ccf_PD, depth, tumorFractionEstimate) |>
-  filter(ccf_BL > 0.03, ccf_PD > 0.03)
+         ccf_BL, ccf_PD, depth, tumorFractionEstimate, timing, timing_evidence,
+         pass_BL, pass_PD) |>
+  # detected at both timepoints: retained when it passes the filters at either
+  filter(pass_BL | pass_PD)
 
 somatic_tso500_ALL_trace_variants_paired <- bind_rows(somatic_BL, somatic_PD, somatic_both) |>
   arrange(patnr, genename, positionComplete) |>
@@ -424,6 +500,121 @@ emerged_chromosomal_cnas <- readxl::read_excel(
     col_types = c(rep("text", 5), "logical")
 ) |>
     filter(!is.na(cna_type))
+
+# --- RB1 events ---------------------------------------------------------------
+# Primary RB1 endpoint: a loss-of-function (LoF) mutation acquired at
+# progression, i.e. a truncating (stop-gained, frameshift) or splice-site
+# variant, or a missense variant classified as pathogenic by AlphaMissense.
+# Copy number at the RB1 locus and chromosome 13 are summarised per sample so a
+# second hit and acquired chr13 losses can be assessed separately.
+
+rb1_locus_hg38 <- c(start = 48303747, end = 48481890)
+
+alphamissense_rb1 <- readr::read_tsv(
+    "data/alphamissense_rb1.tsv",
+    comment        = "#",
+    col_names      = c("uniprot_id", "protein_variant", "am_score", "am_class"),
+    show_col_types = FALSE
+)
+
+aa_three_to_one <- c(
+    Ala = "A", Arg = "R", Asn = "N", Asp = "D", Cys = "C", Gln = "Q", Glu = "E",
+    Gly = "G", His = "H", Ile = "I", Leu = "L", Lys = "K", Met = "M", Phe = "F",
+    Pro = "P", Ser = "S", Thr = "T", Trp = "W", Tyr = "Y", Val = "V"
+)
+
+# All somatic RB1 calls, one row per variant per sample, before any filtering
+rb1_variant_calls <- trace_variants_paired |>
+    filter(genename == "RB1", status == "Somatic") |>
+    mutate(
+        ccf         = ifelse(timepoint == "BL", ccf_BL, ccf_PD),
+        missense_aa = stringr::str_match(proteinchange, "p\\.\\(([A-Za-z]{3})([0-9]+)([A-Za-z]{3})\\)"),
+        protein_variant = ifelse(
+            stringr::str_detect(consequence, "missense"),
+            paste0(aa_three_to_one[missense_aa[, 2]], missense_aa[, 3], aa_three_to_one[missense_aa[, 4]]),
+            NA_character_
+        ),
+        variant_class = case_when(
+            stringr::str_detect(consequence, "stop_gained|frameshift")       ~ "Truncating",
+            stringr::str_detect(consequence, "splice_donor|splice_acceptor") ~ "Splice site",
+            stringr::str_detect(consequence, "missense")                     ~ "Missense",
+            .default = "Other"
+        )
+    ) |>
+    select(!missense_aa) |>
+    left_join(alphamissense_rb1 |> select(protein_variant, am_score, am_class),
+              by = join_by(protein_variant)) |>
+    mutate(
+        loss_of_function = variant_class %in% c("Truncating", "Splice site") |
+            (variant_class == "Missense" & am_class %in% "pathogenic"),
+        passes_filters   = consequence %in% protein_coding_consequences &
+            ifelse(diff_variant == "both", pass_BL | pass_PD,
+                   ifelse(timepoint == "BL", pass_BL, pass_PD)),
+        acquired         = diff_variant == "PD" & timing == "acquired"
+    ) |>
+    select(patnr, arm, timepoint, diff_variant, timing, timing_evidence, proteinchange,
+           consequence, variant_class, protein_variant, am_score, am_class, vaf, depth, ccf,
+           loss_of_function, passes_filters, acquired)
+
+# Per-sample copy number at the RB1 locus and across chromosome 13 (ichorCNA).
+# chr13 logR is expressed relative to the autosomal median, which does not
+# depend on the ploidy solution chosen by ichorCNA.
+rb1_chr13_copy_number <- estimatesIchorCNA_sonia |>
+    filter(seqnames %in% paste0("chr", 1:22), !is.na(logR)) |>
+    group_by(patnr, arm, timepoint) |>
+    summarize(
+        tumor_fraction  = tumorFractionEstimate[1],
+        rb1_locus_cn    = median(Corrected_Copy_Number[seqnames == "chr13" &
+                                                           end >= rb1_locus_hg38[["start"]] &
+                                                           start <= rb1_locus_hg38[["end"]]]),
+        chr13_median_cn = median(Corrected_Copy_Number[seqnames == "chr13" & !is.na(Corrected_Call)]),
+        chr13_rel_logR  = median(logR[seqnames == "chr13"]) - median(logR),
+        .groups = "drop"
+    )
+
+# Per-patient RB1 summary at progression. An acquired chr13 loss is called
+# "clear" when copy number goes from >= 2 to <= 1 and the chr13 logR drops by at
+# least half of what a clonal single-copy loss would give at the progression
+# tumor fraction (log2(1 - TF / 2)). Baselines with TF < 3% cannot show a loss.
+rb1_patient_summary <- meta_data |>
+    distinct(patnr, arm) |>
+    left_join(
+        rb1_variant_calls |>
+            filter(timepoint == "PD", acquired, passes_filters, loss_of_function) |>
+            group_by(patnr) |>
+            summarize(
+                n_acquired_lof   = n(),
+                acquired_lof_variants = paste(coalesce(stringr::str_remove(proteinchange, "^NP_[0-9.]+:"), consequence),
+                                              collapse = "; "),
+                .groups = "drop"
+            ),
+        by = join_by(patnr)
+    ) |>
+    left_join(
+        rb1_chr13_copy_number |>
+            tidyr::pivot_wider(names_from = timepoint,
+                               values_from = c(tumor_fraction, rb1_locus_cn,
+                                               chr13_median_cn, chr13_rel_logR)),
+        by = join_by(patnr, arm)
+    ) |>
+    mutate(
+        n_acquired_lof          = coalesce(n_acquired_lof, 0L),
+        acquired_lof_mutation   = n_acquired_lof > 0,
+        rb1_second_hit          = acquired_lof_mutation & rb1_locus_cn_PD <= 1,
+        chr13_delta_rel_logR    = chr13_rel_logR_PD - chr13_rel_logR_BL,
+        chr13_expected_loss_logR = log2(1 - tumor_fraction_PD / 2),
+        acquired_chr13_loss = case_when(
+            is.na(chr13_median_cn_PD)                                  ~ "not assessed (no sWGS)",
+            chr13_median_cn_PD > 1                                     ~ "no",
+            tumor_fraction_BL < 0.03                                   ~ "baseline uninformative",
+            chr13_median_cn_BL <= 1                                    ~ "no (present at baseline)",
+            chr13_delta_rel_logR <= 0.5 * chr13_expected_loss_logR     ~ "clear",
+            .default                                                   = "copy number call only"
+        ),
+        curated_chr13_loss = patnr %in% (emerged_chromosomal_cnas |>
+                                             filter(seqnames == "chr13", cna_type == "loss") |>
+                                             pull(patnr))
+    )
 
 # --- ESR1 mutation annotations ------------------------------------------------
 
@@ -549,11 +740,17 @@ missing_patients <- meta_data |>
 mutation_labels <- somatic_tso500_PD_trace_variants_paired |>
     right_join(top_genes_alteration, by = join_by(genename)) |>
     bind_rows(missing_patients) |>
-    group_by(patnr, arm, genename, diff_variant) |>
-    summarize(n = n(), .groups = "drop") |>
-    tidyr::pivot_wider(names_from = diff_variant, values_from = n, values_fill = 0) |>
+    # progression-only calls without robust timing are counted separately
+    mutate(diff_key = factor(
+        ifelse(diff_variant %in% "PD" & timing %in% "undetermined", "PD_undetermined", diff_variant),
+        levels = c("both", "PD", "PD_undetermined")
+    )) |>
+    count(patnr, arm, genename, diff_key) |>
+    tidyr::pivot_wider(names_from = diff_key, values_from = n, values_fill = 0,
+                       names_expand = TRUE) |>
     mutate(
         mutation_label = case_when(
+            both == 0 & PD == 0 & PD_undetermined > 0 ~ "undetermined",
             both == 1 & PD == 0 ~ "maintained",
             both > 1 & PD == 0 ~ "maintained_polyclonal",
             both > 0 & PD > 0  ~ "acquired_maintained",
@@ -567,6 +764,7 @@ mutation_labels <- somatic_tso500_PD_trace_variants_paired |>
             mutation_label == "acquired_maintained"   ~ 3,
             mutation_label == "acquired"              ~ 4,
             mutation_label == "acquired_polyclonal"   ~ 5,
+            mutation_label == "undetermined"          ~ 6,
             TRUE ~ NA
         )
     )

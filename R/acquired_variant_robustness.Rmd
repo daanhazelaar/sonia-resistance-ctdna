@@ -1,0 +1,360 @@
+---
+title: "Robustness of acquired and lost variant calls"
+output: html_document
+date: "2026-11-27"
+---
+
+Reviewer request: define acquisition with an explicit requirement for adequate
+baseline depth and test the robustness of the results to alternative
+thresholds.
+
+A variant detected at only one timepoint is called acquired (progression only)
+or lost (baseline only). For each such variant, this notebook looks up the
+other sample in its DRAGEN gVCF, which records depth and allele depths at every
+targeted position, including positions without a variant call. From this it
+derives:
+
+1. **Depth** at the position in the sample where the variant was not called.
+2. **Sub-threshold support**: reads carrying a non-reference allele at that
+   position, even though no variant was called there.
+3. **Detection power**: the probability that the variant would have been
+   detected in that sample had it been present at the same cancer cell
+   fraction (CCF) as in the sample where it was called, given that sample's
+   depth, tumor fraction and copy number.
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+knitr::opts_knit$set(root.dir = normalizePath(".."))
+library(dplyr)
+library(ggplot2)
+```
+
+```{r load-data, include=FALSE}
+source("R/load_and_process_data.R")
+dir.create("results/figures", recursive = TRUE, showWarnings = FALSE)
+dir.create("results/tables", recursive = TRUE, showWarnings = FALSE)
+```
+
+## Parameters
+
+The primary thresholds (`min_alt_reads_primary`, `power_threshold`,
+`min_subthreshold_reads`, `subthreshold_p`) and the gVCF lookup are defined in
+`R/functions/variant_timing.R`; the loader applies them to every variant called
+at one timepoint only (`variant_timing`). Here the alt-read and power
+thresholds are varied.
+
+```{r parameters}
+min_alt_reads_options <- c(2, 3, 5)
+power_options         <- c(0.8, 0.95)
+
+fisher_p <- function(a, b) {
+    fisher.test(matrix(c(a, n_patients_arm_A - a, b, n_patients_arm_B - b),
+                       2, byrow = TRUE))$p.value
+}
+```
+
+## Single-timepoint variants
+
+Depth, non-reference reads and detection power in the other sample come from
+the loader. For each variant the depth and allele counts at that position in
+the other sample were read from its DRAGEN gVCF; the expected VAF there is
+`VAF = TF × CCF / (2(1 − TF) + TF × CN)` (heterozygous, multiplicity 1), using
+the tumor fraction and TSO500 copy number of the other sample. Detection power
+is the binomial probability of observing at least `min_alt_reads` alt reads at
+the observed depth.
+
+```{r single-timepoint-variants}
+single_timepoint_variants <- somatic_tso500_ALL_trace_variants_paired |>
+    filter(diff_variant %in% c("BL", "PD")) |>
+    distinct(patnr, arm, genename, positionComplete, proteinchange, diff_variant,
+             vaf_BL, vaf_PD, ccf_BL, ccf_PD) |>
+    mutate(
+        status     = ifelse(diff_variant == "PD", "Acquired", "Lost"),
+        vaf_called = ifelse(diff_variant == "PD", vaf_PD, vaf_BL),
+        ccf_called = ifelse(diff_variant == "PD", ccf_PD, ccf_BL)
+    ) |>
+    left_join(variant_timing, by = join_by(patnr, positionComplete)) |>
+    mutate(
+        power_k2 = detection_power(dp_other, vaf_expected_other, 2),
+        power_k3 = detection_power(dp_other, vaf_expected_other, 3),
+        power_k5 = detection_power(dp_other, vaf_expected_other, 5)
+    )
+
+single_timepoint_variants |> count(status)
+
+# Background non-reference read rate per sample
+single_timepoint_variants |>
+    distinct(sample_other, background_rate_other) |>
+    summarize(min = min(background_rate_other, na.rm = TRUE),
+              median = median(background_rate_other, na.rm = TRUE),
+              max = max(background_rate_other, na.rm = TRUE))
+
+# Positions without a gVCF record in the other sample (not covered)
+single_timepoint_variants |> summarize(n = n(), missing_record = sum(is.na(dp_other)))
+```
+
+## Summary
+
+```{r summary-tables}
+single_timepoint_variants |>
+    summarize(
+        n                 = n(),
+        median_depth      = median(dp_other, na.rm = TRUE),
+        q10_depth         = quantile(dp_other, 0.1, na.rm = TRUE),
+        median_power      = median(power_other, na.rm = TRUE),
+        .by = status
+    )
+
+single_timepoint_variants |>
+    count(status, timing_evidence) |>
+    group_by(status) |>
+    mutate(pct = round(n / sum(n) * 100, 1)) |>
+    ungroup()
+```
+
+### ESR1 and RB1
+
+```{r esr1-rb1-acquired}
+esr1_rb1_acquired <- single_timepoint_variants |>
+    filter(genename %in% c("ESR1", "RB1")) |>
+    transmute(
+        patnr, arm, genename, status,
+        variant         = stringr::str_remove(proteinchange, "^NP_[0-9.]+:"),
+        vaf_called      = round(vaf_called * 100, 2),
+        ccf_called      = round(ccf_called * 100),
+        tf_other        = round(tf_other * 100, 1),
+        dp_other,
+        alt_reads_other,
+        background_rate_other = signif(background_rate_other, 2),
+        background_p    = signif(background_p, 2),
+        vaf_expected_other = round(vaf_expected_other * 100, 2),
+        power_k2        = round(power_k2, 3),
+        power_k3        = round(power_k3, 3),
+        power_k5        = round(power_k5, 3),
+        timing_evidence
+    ) |>
+    arrange(genename, status, power_k3)
+
+esr1_rb1_acquired |> as.data.frame()
+esr1_rb1_acquired |> count(genename, status, timing_evidence)
+
+readr::write_csv(esr1_rb1_acquired, "results/tables/acquired_variant_robustness_esr1_rb1.csv")
+```
+
+### Sensitivity to the alt-read and power thresholds
+
+```{r threshold-sensitivity}
+threshold_grid <- tidyr::expand_grid(
+    min_alt_reads = min_alt_reads_options,
+    power_cut     = power_options
+)
+
+threshold_sensitivity <- threshold_grid |>
+    rowwise() |>
+    mutate(
+        result = list(
+            single_timepoint_variants |>
+                mutate(
+                    power = detection_power(dp_other, vaf_expected_other, min_alt_reads),
+                    robust = !is.na(dp_other) & !subthreshold_support & power >= power_cut
+                ) |>
+                summarize(
+                    n_variants         = n(),
+                    n_robust           = sum(robust),
+                    pct_robust         = round(mean(robust) * 100, 1),
+                    n_esr1_acquired_robust = sum(robust & genename == "ESR1" & status == "Acquired"),
+                    n_esr1_acquired    = sum(genename == "ESR1" & status == "Acquired"),
+                    n_rb1_acquired_robust = sum(robust & genename == "RB1" & status == "Acquired"),
+                    n_rb1_acquired     = sum(genename == "RB1" & status == "Acquired"),
+                    .by = status
+                )
+        )
+    ) |>
+    tidyr::unnest(result)
+
+threshold_sensitivity |> as.data.frame()
+
+# Patient-level: patients with >= 1 robust acquired ESR1 mutation / RB1 LoF
+# mutation per arm, for every threshold combination
+rb1_lof_keys <- rb1_variant_calls |>
+    filter(timepoint == "PD", acquired, passes_filters, loss_of_function) |>
+    distinct(patnr, proteinchange)
+
+patient_level_sensitivity <- threshold_grid |>
+    rowwise() |>
+    mutate(
+        result = list({
+            robust_variants <- single_timepoint_variants |>
+                filter(status == "Acquired") |>
+                mutate(power = detection_power(dp_other, vaf_expected_other, min_alt_reads)) |>
+                filter(!is.na(dp_other), !subthreshold_support, power >= power_cut)
+            esr1_patients <- robust_variants |> filter(genename == "ESR1") |> pull(patnr)
+            rb1_patients  <- robust_variants |> filter(genename == "RB1") |>
+                semi_join(rb1_lof_keys, by = join_by(patnr, proteinchange)) |> pull(patnr)
+            meta_data |>
+                distinct(patnr, arm) |>
+                summarize(
+                    esr1_combination = sum(patnr[arm == "arm_A"] %in% esr1_patients),
+                    esr1_monotherapy = sum(patnr[arm == "arm_B"] %in% esr1_patients),
+                    rb1_combination  = sum(patnr[arm == "arm_A"] %in% rb1_patients),
+                    rb1_monotherapy  = sum(patnr[arm == "arm_B"] %in% rb1_patients)
+                )
+        })
+    ) |>
+    tidyr::unnest(result) |>
+    rowwise() |>
+    mutate(
+        esr1_p = fisher_p(esr1_combination, esr1_monotherapy),
+        rb1_p  = fisher_p(rb1_combination, rb1_monotherapy)
+    ) |>
+    ungroup() |>
+    mutate(across(c(esr1_p, rb1_p), \(x) signif(x, 2)))
+
+patient_level_sensitivity |> as.data.frame()
+readr::write_csv(patient_level_sensitivity,
+                 "results/tables/acquired_variant_robustness_patient_level.csv")
+
+readr::write_csv(threshold_sensitivity, "results/tables/acquired_variant_robustness_thresholds.csv")
+```
+
+### Arm comparisons with acquisition restricted to well-powered calls
+
+Patient-level comparisons for the two key results, counting only acquired
+variants that are well-powered at baseline with no sub-threshold support
+(primary thresholds). ESR1 prevalence at progression does not depend on
+acquisition and is shown for reference.
+
+```{r robust-arm-comparisons}
+robust_acquired <- single_timepoint_variants |>
+    filter(status == "Acquired", timing_evidence == "Well-powered")
+
+patient_flags <- meta_data |>
+    distinct(patnr, arm) |>
+    mutate(
+        esr1_at_progression = patnr %in% (somatic_tso500_PD_trace_variants_paired |>
+                                              filter(genename == "ESR1") |> pull(patnr)),
+        esr1_acquired_robust = patnr %in% (robust_acquired |>
+                                               filter(genename == "ESR1") |> pull(patnr)),
+        rb1_lof_acquired = patnr %in% rb1_lof_keys$patnr,
+        rb1_lof_acquired_robust = patnr %in% (robust_acquired |>
+                                                  filter(genename == "RB1") |>
+                                                  semi_join(rb1_lof_keys,
+                                                            by = join_by(patnr, proteinchange)) |>
+                                                  pull(patnr))
+    )
+
+patient_flags |>
+    tidyr::pivot_longer(!c(patnr, arm), names_to = "definition", values_to = "event") |>
+    group_by(definition) |>
+    summarize(
+        combination = paste0(sum(event[arm == "arm_A"]), "/", sum(arm == "arm_A")),
+        monotherapy = paste0(sum(event[arm == "arm_B"]), "/", sum(arm == "arm_B")),
+        p_value     = signif(fisher_p(sum(event[arm == "arm_A"]), sum(event[arm == "arm_B"])), 2),
+        .groups = "drop"
+    )
+```
+
+## Figure
+
+```{r power-figure, fig.width=8, fig.height=5}
+power_plot <- single_timepoint_variants |>
+    filter(!is.na(power_other)) |>
+    mutate(
+        key_gene = ifelse(genename %in% c("ESR1", "RB1"), genename, "Other"),
+        key_gene = factor(key_gene, levels = c("ESR1", "RB1", "Other"))
+    ) |>
+    ggplot(aes(x = ccf_called, y = power_other)) +
+    geom_hline(yintercept = power_threshold, linetype = "dashed", color = "gray40") +
+    geom_point(aes(color = key_gene, alpha = key_gene, shape = subthreshold_support),
+               size = 2) +
+    facet_wrap(~status, labeller = labeller(status = c(
+        "Acquired" = "Acquired (power at baseline)",
+        "Lost"     = "Lost (power at progression)"
+    ))) +
+    scale_color_manual(values = c("ESR1" = "#E15759", "RB1" = "#59A14F", "Other" = "gray55")) +
+    scale_alpha_manual(values = c("ESR1" = 0.95, "RB1" = 0.95, "Other" = 0.4), guide = "none") +
+    scale_shape_manual(values = c("FALSE" = 16, "TRUE" = 4),
+                       labels = c("FALSE" = "No", "TRUE" = "Yes (above sample background)")) +
+    scale_x_log10(labels = scales::percent) +
+    scale_y_continuous(labels = scales::percent, limits = c(0, 1)) +
+    labs(
+        title = "Detection power in the sample where a variant was not called",
+        x     = "CCF in the sample where the variant was called (log scale)",
+        y     = paste0("Detection power (>= ", min_alt_reads_primary, " alt reads)"),
+        color = "Gene:",
+        shape = "Sub-threshold reads in other sample:"
+    ) +
+    theme_light() +
+    theme(
+        text             = element_text(size = 9, family = "Helvetica", face = "bold"),
+        plot.title       = element_text(size = 13, face = "bold"),
+        axis.title       = element_text(size = 11, face = "bold"),
+        strip.background = element_rect(fill = "lightgray"),
+        strip.text       = element_text(color = "black", size = 10),
+        legend.position  = "bottom",
+        legend.box       = "vertical"
+    )
+
+power_plot
+ggsave("results/figures/acquired_variant_robustness_power.pdf",
+       plot = power_plot, width = 8, height = 5)
+```
+
+## Sensitivity analysis: LoD only, without the CCF filter
+
+The main analysis requires VAF >= LoD and CCF > 3% at the called timepoint.
+Here the CCF filter is dropped (LoD only); timing labels use the same paired
+power requirement. Patient-level ESR1 and RB1 endpoints are recomputed.
+
+```{r sensitivity-lod-only}
+filter_sets <- list(
+    "LoD + CCF > 3% (main)" = \(d) d |> mutate(keep_BL = pass_BL, keep_PD = pass_PD),
+    "LoD only"              = \(d) d |> mutate(
+        keep_BL = !is.na(vaf_BL) & vaf_BL >= lod,
+        keep_PD = !is.na(vaf_PD) & vaf_PD >= lod
+    )
+)
+
+select_calls <- function(apply_filter) {
+    trace_variants_paired |>
+        filter(status == "Somatic", consequence %in% protein_coding_consequences) |>
+        apply_filter() |>
+        filter(case_when(
+            diff_variant == "BL" ~ keep_BL,
+            diff_variant == "PD" ~ keep_PD,
+            .default = (keep_BL | keep_PD) & timepoint == "PD"
+        ))
+}
+
+rb1_lof_variants <- rb1_variant_calls |>
+    filter(loss_of_function) |>
+    distinct(patnr, proteinchange, consequence)
+
+sensitivity_lod_only <- purrr::imap_dfr(filter_sets, \(apply_filter, filter_name) {
+    calls <- select_calls(apply_filter)
+    esr1_pd  <- calls |> filter(genename == "ESR1", diff_variant != "BL") |> distinct(patnr, arm)
+    rb1_acq  <- calls |>
+        filter(genename == "RB1", timing == "acquired") |>
+        semi_join(rb1_lof_variants, by = join_by(patnr, proteinchange, consequence)) |>
+        distinct(patnr, arm)
+    tibble(
+        filter_set          = filter_name,
+        n_calls             = nrow(calls),
+        n_acquired          = sum(calls$timing == "acquired", na.rm = TRUE),
+        n_lost              = sum(calls$timing == "lost", na.rm = TRUE),
+        n_undetermined      = sum(calls$timing == "undetermined", na.rm = TRUE),
+        n_maintained        = sum(calls$timing == "maintained", na.rm = TRUE),
+        max_calls_patient   = max(table(calls$patnr)),
+        esr1_combination    = sum(esr1_pd$arm == "arm_A"),
+        esr1_monotherapy    = sum(esr1_pd$arm == "arm_B"),
+        esr1_p              = signif(fisher_p(esr1_combination, esr1_monotherapy), 2),
+        rb1_lof_combination = sum(rb1_acq$arm == "arm_A"),
+        rb1_lof_monotherapy = sum(rb1_acq$arm == "arm_B"),
+        rb1_p               = signif(fisher_p(rb1_lof_combination, rb1_lof_monotherapy), 2)
+    )
+})
+
+sensitivity_lod_only |> as.data.frame()
+readr::write_csv(sensitivity_lod_only,
+                 "results/tables/acquired_variant_robustness_lod_only_sensitivity.csv")
+```

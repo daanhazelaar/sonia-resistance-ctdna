@@ -1,0 +1,304 @@
+---
+title: "Manuscript numbers: old (CCF > 3%) vs new (LoD + CCF > 3% + paired power)"
+output: html_document
+date: "2026-12-01"
+---
+
+Recomputes every variant-derived number quoted in the Results under the old
+filtering (CCF > 3%, CCF of "both" variants calculated with the row's tumor
+fraction) and the new filtering (LoD + CCF > 3% with the timepoint's own tumor
+fraction; acquired/lost only when the paired sample is well powered). The old
+recomputation must reproduce the submitted manuscript before the new numbers
+are used.
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+knitr::opts_knit$set(root.dir = normalizePath(".."))
+library(dplyr)
+library(ggplot2)
+```
+
+```{r load-data, include=FALSE}
+source("R/load_and_process_data.R")
+dir.create("results/tables", recursive = TRUE, showWarnings = FALSE)
+```
+
+## Variant sets
+
+`build_variant_set()` follows the construction of `variants_fig3` in
+`compare_within_arm.Rmd` (one row per baseline-only, progression-only and
+"both" variant). In the submitted version "both" variants were not restricted
+to protein-altering consequences; `both_protein_altering` controls this.
+
+```{r variant-sets}
+variant_cols <- c("patnr", "arm", "genename", "diff_variant", "timing", "positionComplete",
+                  "proteinchange", "varianttype", "consequence", "vaf_BL", "vaf_PD",
+                  "ccf_BL", "ccf_PD")
+
+old_ccf <- trace_variants_paired |>
+    rowwise() |>
+    mutate(
+        ccf_BL_old = estimate_ccf(vaf_BL, cn_BL, tumorFractionEstimate),
+        ccf_PD_old = estimate_ccf(vaf_PD, cn_PD, tumorFractionEstimate)
+    ) |>
+    ungroup() |>
+    mutate(
+        old_pass_BL = !is.na(ccf_BL_old) & ccf_BL_old > ccf_filter,
+        old_pass_PD = !is.na(ccf_PD_old) & ccf_PD_old > ccf_filter
+    )
+
+build_variant_set <- function(filter_set, both_protein_altering) {
+    data <- old_ccf |>
+        mutate(
+            keep_BL = if (filter_set == "old") old_pass_BL else pass_BL,
+            keep_PD = if (filter_set == "old") old_pass_PD else pass_PD
+        ) |>
+        filter(status == "Somatic")
+
+    single <- data |>
+        filter(diff_variant %in% c("BL", "PD"),
+               consequence %in% protein_coding_consequences,
+               ifelse(diff_variant == "BL", keep_BL, keep_PD))
+
+    both <- data |>
+        filter(diff_variant == "both",
+               !both_protein_altering | consequence %in% protein_coding_consequences) |>
+        group_by(patnr, positionComplete) |>
+        mutate(n = n()) |>
+        filter(timepoint == "PD" | n != 2) |>
+        ungroup() |>
+        filter(if (filter_set == "old") keep_BL & keep_PD else keep_BL | keep_PD)
+
+    bind_rows(single, both) |>
+        select(all_of(variant_cols))
+}
+
+variant_sets <- list(
+    old_submitted = build_variant_set("old", both_protein_altering = FALSE),
+    # new numbers come from the loader's analysis set used by all figures
+    new_main      = somatic_tso500_ALL_trace_variants_paired |> select(all_of(variant_cols))
+)
+```
+
+## Variant counts and per-arm dynamics
+
+```{r variant-numbers}
+arm_name <- c(arm_A = "combination", arm_B = "monotherapy")
+
+variant_numbers <- function(variants) {
+    n_type <- variants |> count(varianttype)
+    per_arm <- variants |>
+        summarize(
+            baseline  = sum(diff_variant %in% c("BL", "both")),
+            persisted = sum(diff_variant == "both"),
+            acquired  = sum(diff_variant == "PD" & timing %in% "acquired"),
+            pd_undetermined = sum(diff_variant == "PD" & timing %in% "undetermined"),
+            lost      = sum(diff_variant == "BL" & timing %in% "lost"),
+            bl_undetermined = sum(diff_variant == "BL" & timing %in% "undetermined"),
+            .by = arm
+        )
+    per_patient <- variants |>
+        summarize(
+            n_baseline = sum(diff_variant %in% c("BL", "both")),
+            n_pd_only  = sum(diff_variant == "PD"),
+            n_acquired = sum(diff_variant == "PD" & timing %in% "acquired"),
+            .by = c(patnr, arm)
+        ) |>
+        right_join(meta_data |> distinct(patnr, arm), by = join_by(patnr, arm)) |>
+        mutate(across(starts_with("n_"), \(x) coalesce(x, 0L))) |>
+        summarize(
+            median_baseline = median(n_baseline),
+            median_pd_only  = median(n_pd_only),
+            median_acquired = median(n_acquired),
+            .by = arm
+        )
+    c(
+        list(total = nrow(variants)),
+        setNames(as.list(n_type$n), paste0("type_", n_type$varianttype)),
+        unlist(lapply(split(left_join(per_arm, per_patient, by = "arm"), ~arm), \(d) {
+            as.list(select(d, !arm))
+        }))
+    )
+}
+
+variant_number_table <- purrr::imap_dfr(variant_sets, \(v, set) {
+    tibble(set = set, quantity = names(variant_numbers(v)),
+           value = unlist(variant_numbers(v)))
+}) |>
+    mutate(quantity = stringr::str_replace(quantity, "^arm_A", "combination") |>
+               stringr::str_replace("^arm_B", "monotherapy")) |>
+    tidyr::pivot_wider(names_from = set, values_from = value)
+
+variant_number_table |> as.data.frame()
+```
+
+## Sample-level call counts
+
+The submitted text ("670 variants remained") counted calls per sample (a
+variant detected at both timepoints counts twice). Here each call is kept when
+it passes the filter at its own timepoint (old: CCF with that sample's tumor
+fraction; new: LoD + CCF).
+
+```{r sample-level-calls}
+sample_level_calls <- old_ccf |>
+    filter(status == "Somatic") |>
+    mutate(
+        old_ccf_own = ifelse(timepoint == "BL", ccf_BL_old, ccf_PD_old),
+        keep_old    = old_ccf_own > ccf_filter,
+        keep_new    = ifelse(timepoint == "BL", pass_BL, pass_PD)
+    )
+
+sample_level_summary <- bind_rows(
+    sample_level_calls |> summarize(set = "all somatic", n = n()),
+    sample_level_calls |> filter(consequence %in% protein_coding_consequences) |>
+        summarize(set = "protein-altering", n = n()),
+    sample_level_calls |> filter(consequence %in% protein_coding_consequences, keep_old) |>
+        count(varianttype) |> mutate(set = "old: CCF > 3%"),
+    sample_level_calls |> filter(consequence %in% protein_coding_consequences, keep_new) |>
+        count(varianttype) |> mutate(set = "new: LoD + CCF > 3%")
+)
+sample_level_summary |> as.data.frame()
+```
+
+## Gene prevalence at progression and ESR1/RB1 tests
+
+Prevalence at progression uses the loader's progression set (progression-only
+and "both" calls), as in `compare_arms.Rmd`; the old set is rebuilt with the
+old filter.
+
+```{r gene-prevalence}
+prevalence_pd <- function(variants) {
+    variants |>
+        filter(diff_variant %in% c("PD", "both"),
+               consequence %in% protein_coding_consequences) |>
+        distinct(patnr, arm, genename) |>
+        count(genename, arm) |>
+        tidyr::pivot_wider(names_from = arm, values_from = n, values_fill = 0) |>
+        mutate(
+            pct_combination = round(arm_A / n_patients_arm_A * 100),
+            pct_monotherapy = round(arm_B / n_patients_arm_B * 100),
+            fisher_p = purrr::map2_dbl(arm_A, arm_B, \(a, b) fisher.test(matrix(
+                c(a, n_patients_arm_A - a, b, n_patients_arm_B - b), 2, byrow = TRUE))$p.value)
+        )
+}
+
+genes_of_interest <- c("ESR1", "RB1", "PIK3CA", "TP53", "KMT2A", "PRKDC")
+
+gene_prevalence <- purrr::imap_dfr(variant_sets, \(v, set) {
+    prevalence_pd(v) |> mutate(set = set)
+})
+
+gene_prevalence |>
+    filter(genename %in% genes_of_interest) |>
+    arrange(genename, set) |>
+    as.data.frame()
+
+# Genes altered in > 10% of patients at progression (both arms together)
+gene_prevalence |>
+    filter((arm_A + arm_B) / n_patients_cohort > 0.1) |>
+    count(set)
+```
+
+## McNemar baseline vs progression (ESR1)
+
+```{r mcnemar-esr1}
+mcnemar_esr1 <- function(variants) {
+    variants |>
+        filter(genename == "ESR1") |>
+        distinct(patnr, arm, diff_variant) |>
+        summarize(BL = any(diff_variant %in% c("BL", "both")),
+                  PD = any(diff_variant %in% c("PD", "both")), .by = c(patnr, arm)) |>
+        right_join(meta_data |> distinct(patnr, arm), by = join_by(patnr, arm)) |>
+        mutate(across(c(BL, PD), \(x) coalesce(x, FALSE))) |>
+        summarize(
+            p_mcnemar = mcnemar.test(table(factor(BL, c(FALSE, TRUE)),
+                                           factor(PD, c(FALSE, TRUE))))$p.value,
+            .by = arm
+        )
+}
+
+purrr::imap_dfr(variant_sets, \(v, set) mcnemar_esr1(v) |> mutate(set = set))
+```
+
+## ESR1 LBD details
+
+```{r esr1-lbd}
+esr1_lbd_numbers <- function(variants) {
+    esr1_pd <- variants |>
+        filter(genename == "ESR1", diff_variant %in% c("PD", "both")) |>
+        mutate(
+            protein = stringr::str_remove(proteinchange, "^NP_[0-9.]+:"),
+            codon   = as.integer(stringr::str_extract(protein, "[0-9]+")),
+            lbd     = codon %in% 536:538
+        )
+    lbd <- esr1_pd |> filter(lbd)
+    multi <- lbd |> count(patnr, arm) |> filter(n > 1)
+    tibble(
+        quantity = c("esr1_variants_pd", "esr1_lbd_variants_pd", "lbd_ccf_above_10pct",
+                     "patients_esr1_pd", "patients_multiple_lbd",
+                     "patients_multiple_lbd_combination", "patients_multiple_lbd_monotherapy"),
+        value = c(nrow(esr1_pd), nrow(lbd), sum(lbd$ccf_PD > 0.1),
+                  n_distinct(esr1_pd$patnr), nrow(multi),
+                  sum(multi$arm == "arm_A"), sum(multi$arm == "arm_B"))
+    )
+}
+
+esr1_lbd_table <- purrr::imap_dfr(variant_sets, \(v, set) esr1_lbd_numbers(v) |> mutate(set = set)) |>
+    tidyr::pivot_wider(names_from = set, values_from = value)
+esr1_lbd_table
+
+# Example patients quoted in the text
+variant_sets$new_main |>
+    filter(genename == "ESR1", patnr %in% c("1070", "296", "683")) |>
+    left_join(trace_variants_paired |> distinct(patnr, positionComplete, timing_evidence, power_other),
+              by = join_by(patnr, positionComplete)) |>
+    transmute(patnr, protein = stringr::str_remove(proteinchange, "^NP_[0-9.]+:"),
+              diff_variant, timing, timing_evidence, power_other = round(power_other, 2),
+              ccf_BL = round(ccf_BL * 100), ccf_PD = round(ccf_PD * 100))
+```
+
+## RB1
+
+```{r rb1}
+rb1_patient_summary |>
+    summarize(
+        any_rb1_event         = sum(acquired_lof_mutation | acquired_chr13_loss == "clear"),
+        acquired_lof_mutation = sum(acquired_lof_mutation),
+        acquired_chr13_loss   = sum(acquired_chr13_loss == "clear"),
+        .by = arm
+    )
+
+rb1_variant_calls |>
+    filter(timepoint == "PD", diff_variant == "PD", passes_filters, loss_of_function) |>
+    count(timing, variant_class)
+```
+
+## Output
+
+```{r write}
+manuscript_numbers <- bind_rows(
+    variant_number_table |> mutate(section = "variants"),
+    esr1_lbd_table |> mutate(section = "esr1_lbd"),
+    sample_level_summary |>
+        filter(stringr::str_detect(set, "CCF")) |>
+        mutate(set = ifelse(stringr::str_starts(set, "old"), "old_submitted", "new_main")) |>
+        bind_rows(sample_level_calls |>
+                      filter(consequence %in% protein_coding_consequences) |>
+                      summarize(old_submitted = sum(keep_old), new_main = sum(keep_new)) |>
+                      tidyr::pivot_longer(everything(), names_to = "set", values_to = "n") |>
+                      mutate(varianttype = "TOTAL")) |>
+        transmute(set, quantity = paste0("sample_calls_", varianttype), value = n) |>
+        tidyr::pivot_wider(names_from = set, values_from = value) |>
+        mutate(section = "sample_level_calls"),
+    gene_prevalence |>
+        filter(genename %in% genes_of_interest) |>
+        tidyr::pivot_longer(c(pct_combination, pct_monotherapy, fisher_p), names_to = "stat") |>
+        transmute(set, quantity = paste(genename, stat, sep = "_"), value = signif(value, 2)) |>
+        tidyr::pivot_wider(names_from = set, values_from = value) |>
+        mutate(section = "gene_prevalence_pd")
+) |>
+    relocate(section)
+
+manuscript_numbers |> as.data.frame()
+readr::write_csv(manuscript_numbers, "results/tables/manuscript_numbers.csv")
+```

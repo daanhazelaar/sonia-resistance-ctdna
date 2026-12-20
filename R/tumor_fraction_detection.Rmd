@@ -1,0 +1,648 @@
+---
+title: "ESR1 and RB1 detection as a function of tumor fraction"
+output: html_document
+date: "2026-11-25"
+---
+
+Reviewer request: (1) show ESR1 and RB1 detection as a function of tumor
+fraction, and (2) compare tumor fraction between the selected biomarker cohort
+and the rest of the SONIA population, based on mFast-SeqS where available.
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+knitr::opts_knit$set(root.dir = normalizePath(".."))
+library(dplyr)
+library(ggplot2)
+```
+
+```{r load-data, include=FALSE}
+source("R/load_and_process_data.R")
+dir.create("results/figures", recursive = TRUE, showWarnings = FALSE)
+dir.create("results/tables", recursive = TRUE, showWarnings = FALSE)
+```
+
+## Parameters
+
+```{r parameters}
+arm_colors <- c("arm_A" = "#4E79A7", "arm_B" = "#F28E2B")
+arm_labels <- c("arm_A" = "Combination (AI + CDK4/6i)", "arm_B" = "Monotherapy (AI)")
+
+gene_colors <- c("ESR1" = "#E15759", "RB1" = "#59A14F")
+
+population_colors <- c("cohort" = "#4E79A7", "rest" = "#BAB0AC")
+population_labels <- c("cohort" = "Biomarker cohort", "rest" = "Rest of SONIA")
+
+# Limits of detection (lod_snv, lod_indel, lod_for_type()) and the CCF filter
+# (ccf_filter) come from R/functions/variant_timing.R via the loader.
+
+# mFast-SeqS genome-wide aneuploidy score used for cohort selection
+zscore_threshold <- 4.5
+
+# Samples whose tumor fraction was imputed from mFast-SeqS (see Methods)
+imputed_tf_samples <- c("L4275", "L10846", "L10176")
+
+base_theme <- theme_light() +
+    theme(
+        text             = element_text(size = 9, family = "Helvetica", face = "bold"),
+        strip.background = element_rect(fill = "lightgray"),
+        strip.text       = element_text(color = "black", size = 10),
+        axis.title       = element_text(size = 12, face = "bold"),
+        plot.title       = element_text(size = 13, face = "bold"),
+        legend.position  = "bottom"
+    )
+```
+
+## Part 1 — ESR1 and RB1 detection versus tumor fraction
+
+### Per-sample tumor fraction
+
+```{r sample-tf}
+sample_tf <- tf_estimates_tso500_sampleNames |>
+    distinct(patnr, arm, timepoint, sampleName_fastseq, tumorFractionEstimate) |>
+    mutate(tf_imputed = sampleName_fastseq %in% imputed_tf_samples) |>
+    select(!sampleName_fastseq)
+
+sample_tf |>
+    group_by(timepoint) |>
+    summarize(
+        n      = n(),
+        min    = min(tumorFractionEstimate),
+        q1     = quantile(tumorFractionEstimate, 0.25),
+        median = median(tumorFractionEstimate),
+        max    = max(tumorFractionEstimate),
+        .groups = "drop"
+    )
+```
+
+### Per-variant ESR1 and RB1 calls
+
+A variant is assigned to the sample(s) it was detected in (`BL`, `PD` or
+`both`), as in `cohort_oncoprints.Rmd`. VAF and CCF are taken from that sample.
+
+```{r variant-calls}
+esr1_rb1_variants <- somatic_tso500_ALL_trace_variants_paired |>
+    filter(genename %in% c("ESR1", "RB1")) |>
+    distinct(patnr, arm, genename, positionComplete, proteinchange, varianttype,
+             diff_variant, vaf_BL, vaf_PD, ccf_BL, ccf_PD) |>
+    mutate(
+        BL = diff_variant %in% c("BL", "both"),
+        PD = diff_variant %in% c("PD", "both")
+    ) |>
+    tidyr::pivot_longer(c(BL, PD), names_to = "timepoint", values_to = "detected") |>
+    filter(detected) |>
+    mutate(
+        vaf = ifelse(timepoint == "BL", vaf_BL, vaf_PD),
+        ccf = ifelse(timepoint == "BL", ccf_BL, ccf_PD),
+        protein_short = stringr::str_remove(proteinchange, "^NP_[0-9.]+:p\\."),
+        variant_class = ifelse(varianttype == "SNV", "SNV", "Indel/MNV")
+    ) |>
+    select(patnr, arm, timepoint, genename, positionComplete, protein_short,
+           variant_class, vaf, ccf) |>
+    left_join(sample_tf, by = join_by(patnr, arm, timepoint))
+
+esr1_rb1_variants |> count(genename, timepoint)
+```
+
+### Per-sample detection status
+
+RB1 status at progression uses the primary RB1 endpoint defined in
+`load_and_process_data.R` (`rb1_patient_summary`): a loss-of-function mutation
+(truncating, splice-site or AlphaMissense-pathogenic missense) acquired at
+progression. Chromosome 13 losses are not included.
+
+```{r detection-status}
+rb1_lof_patients <- rb1_patient_summary |>
+    filter(acquired_lof_mutation) |>
+    pull(patnr)
+
+rb1_lof_patients
+
+sample_detection <- sample_tf |>
+    left_join(
+        esr1_rb1_variants |>
+            count(patnr, timepoint, genename) |>
+            tidyr::pivot_wider(names_from = genename, values_from = n, values_fill = 0,
+                               names_prefix = "n_"),
+        by = join_by(patnr, timepoint)
+    ) |>
+    tidyr::replace_na(list(n_ESR1 = 0, n_RB1 = 0)) |>
+    mutate(
+        ESR1_mutation    = n_ESR1 > 0,
+        RB1_mutation     = n_RB1 > 0,
+        RB1_lof          = timepoint == "PD" & patnr %in% rb1_lof_patients
+    )
+
+# Sanity check: ESR1 13/14 vs 11/21, RB1 LoF mutation 0/14 vs 4/21
+sample_detection |>
+    filter(timepoint == "PD") |>
+    group_by(arm) |>
+    summarize(
+        n                = n(),
+        ESR1_mutation    = sum(ESR1_mutation),
+        RB1_mutation     = sum(RB1_mutation),
+        RB1_lof          = sum(RB1_lof),
+        .groups = "drop"
+    )
+```
+
+### Tumor fraction of progression samples with and without ESR1/RB1 alterations
+
+```{r detection-long}
+detection_long_pd <- sample_detection |>
+    filter(timepoint == "PD") |>
+    select(patnr, arm, tumorFractionEstimate, tf_imputed,
+           ESR1_mutation, RB1_lof) |>
+    tidyr::pivot_longer(c(ESR1_mutation, RB1_lof),
+                        names_to = "alteration", values_to = "detected") |>
+    mutate(
+        alteration = recode(alteration,
+                            ESR1_mutation    = "ESR1 mutation",
+                            RB1_lof          = "RB1 LoF mutation"),
+        detected = factor(ifelse(detected, "Detected", "Not detected"),
+                          levels = c("Not detected", "Detected"))
+    )
+```
+
+Wilcoxon tests (all PD samples, and within the arm where the alteration
+occurs). RB1 is tested in the combination arm only, since no RB1 events were
+detected in the monotherapy arm.
+
+```{r detection-tests}
+tf_tests <- bind_rows(
+    detection_long_pd |>
+        filter(alteration == "ESR1 mutation") |>
+        mutate(subset = "All patients"),
+    detection_long_pd |>
+        filter(alteration == "ESR1 mutation", arm == "arm_A") |>
+        mutate(subset = "Combination arm"),
+    detection_long_pd |>
+        filter(alteration == "RB1 LoF mutation", arm == "arm_A") |>
+        mutate(subset = "Combination arm")
+) |>
+    group_by(alteration, subset) |>
+    summarize(
+        n_detected          = sum(detected == "Detected"),
+        n_not_detected      = sum(detected == "Not detected"),
+        median_tf_detected  = median(tumorFractionEstimate[detected == "Detected"]),
+        median_tf_not       = median(tumorFractionEstimate[detected == "Not detected"]),
+        p_value             = wilcox.test(tumorFractionEstimate ~ detected)$p.value,
+        .groups = "drop"
+    )
+
+tf_tests
+```
+
+Logistic regression of ESR1 detection on tumor fraction, adjusted for arm
+(odds ratio per 10 percentage points of tumor fraction):
+
+```{r esr1-logistic}
+esr1_glm <- sample_detection |>
+    filter(timepoint == "PD") |>
+    mutate(tf_10pct = tumorFractionEstimate * 10) |>
+    glm(ESR1_mutation ~ tf_10pct + arm, data = _, family = binomial)
+
+broom::tidy(esr1_glm, exponentiate = TRUE, conf.int = TRUE)
+```
+
+```{r tf-by-detection, fig.width=8, fig.height=5}
+p_labels <- tf_tests |>
+    filter(subset == "All patients" | alteration == "RB1 LoF mutation") |>
+    mutate(label = paste0(subset, ": Wilcoxon p = ", signif(p_value, 2)))
+
+tf_by_detection_plot <- detection_long_pd |>
+    ggplot(aes(x = detected, y = tumorFractionEstimate)) +
+    geom_boxplot(outlier.shape = NA, width = 0.5, fill = "gray95") +
+    geom_jitter(aes(color = arm, shape = tf_imputed), width = 0.12, height = 0,
+                size = 2.6, alpha = 0.9) +
+    geom_text(data = p_labels, aes(x = 1.5, y = 0.9, label = label),
+              inherit.aes = FALSE, size = 3) +
+    facet_wrap(~alteration) +
+    scale_color_manual(values = arm_colors, labels = arm_labels) +
+    scale_shape_manual(values = c("FALSE" = 16, "TRUE" = 1),
+                       labels = c("FALSE" = "ichorCNA", "TRUE" = "Imputed (mFast-SeqS)")) +
+    scale_y_continuous(labels = scales::percent, limits = c(0, 0.95)) +
+    labs(
+        title = "Tumor fraction of progression samples by alteration status",
+        x     = NULL,
+        y     = "Tumor fraction (progression)",
+        color = "Arm:",
+        shape = "Tumor fraction:"
+    ) +
+    base_theme +
+    guides(color = guide_legend(nrow = 2), shape = guide_legend(nrow = 2))
+
+tf_by_detection_plot
+ggsave("results/figures/tumor_fraction_detection_tf_by_status.pdf",
+       plot = tf_by_detection_plot, width = 8, height = 5)
+```
+
+### Detection rate across tumor fraction strata
+
+```{r detection-by-tf-tertile, fig.width=8, fig.height=5}
+tf_breaks <- quantile(sample_detection$tumorFractionEstimate[sample_detection$timepoint == "PD"],
+                      c(0, 1 / 3, 2 / 3, 1))
+
+detection_rate_by_tertile <- detection_long_pd |>
+    mutate(
+        tf_tertile = cut(tumorFractionEstimate, breaks = tf_breaks, include.lowest = TRUE,
+                         labels = paste0(c("Low", "Mid", "High"), " (",
+                                         scales::percent(tf_breaks[-4], accuracy = 1), "-",
+                                         scales::percent(tf_breaks[-1], accuracy = 1), ")"))
+    ) |>
+    # RB1 is shown for the combination arm only (no RB1 events under monotherapy)
+    filter(alteration == "ESR1 mutation" | arm == "arm_A") |>
+    group_by(alteration, arm, tf_tertile) |>
+    summarize(
+        n_detected = sum(detected == "Detected"),
+        n          = n(),
+        .groups    = "drop"
+    ) |>
+    mutate(rate = n_detected / n)
+
+detection_rate_by_tertile
+
+detection_rate_plot <- detection_rate_by_tertile |>
+    ggplot(aes(x = tf_tertile, y = rate, fill = arm)) +
+    geom_col(position = position_dodge(preserve = "single"), width = 0.7) +
+    geom_text(aes(label = paste0(n_detected, "/", n)),
+              position = position_dodge(width = 0.7, preserve = "single"),
+              vjust = -0.4, size = 3) +
+    facet_wrap(~alteration, scales = "free_x") +
+    scale_fill_manual(values = arm_colors, labels = arm_labels) +
+    scale_y_continuous(labels = scales::percent, limits = c(0, 1.08),
+                       breaks = c(0, 0.25, 0.5, 0.75, 1)) +
+    labs(
+        title = "Detection rate at progression by tumor fraction tertile",
+        x     = "Tumor fraction tertile (progression samples)",
+        y     = "Patients with alteration",
+        fill  = "Arm:"
+    ) +
+    base_theme +
+    theme(axis.text.x = element_text(angle = 20, hjust = 1))
+
+detection_rate_plot
+ggsave("results/figures/tumor_fraction_detection_rate_by_tertile.pdf",
+       plot = detection_rate_plot, width = 8, height = 5)
+```
+
+### Detected variants relative to the theoretical detection limit
+
+For a heterozygous variant in a diploid region, the expected VAF is
+`VAF = TF × CCF / 2`, so the smallest cancer cell fraction the assay detects is
+`CCF_min = 2 × LoD / TF`, using the variant-type-specific LoD of TSO500 ctDNA
+v2 (SNVs `r lod_snv * 100`%, indels/MNVs `r lod_indel * 100`% VAF). Variants
+are additionally required to have a CCF above `r ccf_filter * 100`%, so the
+effective reporting threshold is `max(CCF filter, 2 × LoD / TF)`. The two
+limits cross at `TF = 2 × LoD / CCF filter`.
+
+```{r detection-limit-numbers}
+# Tumor fraction at which the assay limit and the CCF filter coincide
+tibble::tibble(
+    variant_class = c("SNV", "Indel/MNV"),
+    lod           = c(lod_snv, lod_indel)
+) |>
+    mutate(
+        crossover_tf         = 2 * lod / ccf_filter,
+        ccf_min_at_min_tf    = 2 * lod / min(sample_tf$tumorFractionEstimate),
+        ccf_min_at_median_tf = 2 * lod / median(sample_tf$tumorFractionEstimate)
+    )
+
+c(min_tf = min(sample_tf$tumorFractionEstimate),
+  median_tf = median(sample_tf$tumorFractionEstimate))
+
+# Every ESR1/RB1 call checked against its variant-type LoD and the CCF filter
+esr1_rb1_variants |>
+    mutate(
+        lod       = lod_for_type(variant_class),
+        below_lod = vaf < lod
+    ) |>
+    count(genename, variant_class, below_lod)
+
+# All reported calls in the cohort (one row per variant per sample)
+all_reported_calls <- somatic_tso500_ALL_trace_variants_paired |>
+    distinct(patnr, positionComplete, varianttype, diff_variant, vaf_BL, vaf_PD) |>
+    mutate(
+        BL = diff_variant %in% c("BL", "both"),
+        PD = diff_variant %in% c("PD", "both")
+    ) |>
+    tidyr::pivot_longer(c(BL, PD), names_to = "timepoint", values_to = "detected") |>
+    filter(detected) |>
+    mutate(
+        vaf       = ifelse(timepoint == "BL", vaf_BL, vaf_PD),
+        lod       = lod_for_type(varianttype),
+        below_lod = vaf < lod
+    )
+
+all_reported_calls |>
+    summarize(
+        n_calls            = n(),
+        n_below_lod        = sum(below_lod),
+        pct_below_lod      = mean(below_lod) * 100,
+        n_patients_below   = n_distinct(patnr[below_lod])
+    )
+
+all_reported_calls |> filter(below_lod) |> count(varianttype)
+```
+
+The dashed curves show the assay limit per variant class, the dotted line the
+CCF filter; the shaded area lies below the effective reporting threshold for
+SNVs. The y axis is logarithmic so the 3% filter is visible. The rug marks the
+tumor fraction of every sample in the cohort.
+
+```{r detection-limit, fig.width=8, fig.height=5.5}
+detection_limit_curves <- tidyr::expand_grid(
+    tumor_fraction = seq(0.01, 0.9, by = 0.001),
+    variant_class  = c("SNV", "Indel/MNV")
+) |>
+    mutate(
+        lod     = lod_for_type(variant_class),
+        ccf_min = pmin(2 * lod / tumor_fraction, 1),
+        curve_label = paste0(variant_class, " LoD (", lod * 100, "% VAF)")
+    )
+
+snv_reporting_threshold <- detection_limit_curves |>
+    filter(variant_class == "SNV") |>
+    mutate(threshold = pmax(ccf_min, ccf_filter))
+
+variant_shapes <- c(
+    "SNV, progression"       = 16,
+    "SNV, baseline"          = 1,
+    "Indel/MNV, progression" = 17,
+    "Indel/MNV, baseline"    = 2
+)
+
+detection_limit_plot <- esr1_rb1_variants |>
+    mutate(
+        point_type = paste0(variant_class, ", ",
+                            ifelse(timepoint == "BL", "baseline", "progression")),
+        point_type = factor(point_type, levels = names(variant_shapes))
+    ) |>
+    ggplot(aes(x = tumorFractionEstimate, y = ccf)) +
+    geom_ribbon(data = snv_reporting_threshold,
+                aes(x = tumor_fraction, ymin = 0.01, ymax = threshold),
+                inherit.aes = FALSE, fill = "gray88") +
+    geom_line(data = detection_limit_curves,
+              aes(x = tumor_fraction, y = ccf_min, linetype = curve_label),
+              inherit.aes = FALSE) +
+    geom_hline(aes(yintercept = ccf_filter, linetype = "CCF filter (3%)")) +
+    geom_rug(data = sample_tf, aes(x = tumorFractionEstimate), inherit.aes = FALSE,
+             sides = "b", alpha = 0.5) +
+    geom_point(aes(color = genename, shape = point_type), size = 2.6, alpha = 0.85) +
+    scale_color_manual(values = gene_colors) +
+    scale_shape_manual(values = variant_shapes, drop = TRUE) +
+    scale_linetype_manual(values = c("SNV LoD (0.2% VAF)"       = "dashed",
+                                     "Indel/MNV LoD (0.5% VAF)" = "solid",
+                                     "CCF filter (3%)"          = "dotted")) +
+    scale_x_continuous(labels = scales::percent, limits = c(0, 0.9)) +
+    scale_y_log10(labels = scales::percent, limits = c(0.01, 1),
+                  breaks = c(0.01, 0.03, 0.1, 0.3, 1)) +
+    labs(
+        title    = "Detected ESR1 and RB1 variants versus sample tumor fraction",
+        x        = "Tumor fraction",
+        y        = "Cancer cell fraction (log scale)",
+        color    = "Gene:",
+        shape    = "Variant:",
+        linetype = "Limit:"
+    ) +
+    base_theme +
+    theme(legend.box = "vertical") +
+    guides(shape = guide_legend(nrow = 1), linetype = guide_legend(nrow = 1))
+
+detection_limit_plot
+ggsave("results/figures/tumor_fraction_detection_ccf_vs_tf.pdf",
+       plot = detection_limit_plot, width = 8, height = 5.5)
+```
+
+### Effective CCF floor per sample
+
+The LoD and the CCF filter are two lower bounds on the same quantity. For a
+heterozygous variant in a diploid region the smallest reportable CCF in a
+sample is `max(2 x LoD / TF, 3%)`: below the crossover tumor fraction
+(`2 x LoD / 0.03`; 13.3% for SNVs, 33.3% for indels/MNVs) the LoD sets the
+floor, above it the CCF filter does.
+
+```{r effective-ccf-floor, fig.width=8, fig.height=5}
+effective_floor <- function(tf, lod) pmin(pmax(2 * lod / tf, ccf_filter), 1)
+
+floor_curves <- tidyr::expand_grid(
+    tumor_fraction = seq(0.03, 0.9, by = 0.001),
+    variant_class  = c("SNV", "Indel/MNV")
+) |>
+    mutate(
+        lod   = lod_for_type(variant_class),
+        floor = effective_floor(tumor_fraction, lod)
+    )
+
+sample_floors <- sample_tf |>
+    tidyr::expand_grid(variant_class = c("SNV", "Indel/MNV")) |>
+    mutate(
+        lod          = lod_for_type(variant_class),
+        floor        = effective_floor(tumorFractionEstimate, lod),
+        limiting     = ifelse(2 * lod / tumorFractionEstimate > ccf_filter, "LoD", "CCF filter"),
+        timepoint    = factor(timepoint, levels = c("BL", "PD"),
+                              labels = c("Baseline", "Progression")),
+        variant_class = factor(variant_class, levels = c("SNV", "Indel/MNV"))
+    )
+
+effective_floor_summary <- sample_floors |>
+    summarize(
+        n_samples      = n(),
+        n_lod_limited  = sum(limiting == "LoD"),
+        floor_min      = round(min(floor) * 100, 1),
+        floor_median   = round(median(floor) * 100, 1),
+        floor_max      = round(max(floor) * 100, 1),
+        .by = c(variant_class, timepoint)
+    )
+effective_floor_summary
+readr::write_csv(effective_floor_summary,
+                 "results/tables/tumor_fraction_detection_effective_ccf_floor.csv")
+
+effective_floor_plot <- ggplot(sample_floors, aes(x = tumorFractionEstimate, y = floor)) +
+    geom_line(data = floor_curves |>
+                  mutate(variant_class = factor(variant_class, levels = c("SNV", "Indel/MNV"))),
+              aes(x = tumor_fraction, y = floor), color = "gray40") +
+    geom_vline(data = tibble(variant_class = factor(c("SNV", "Indel/MNV"),
+                                                    levels = c("SNV", "Indel/MNV")),
+                             crossover = 2 * c(lod_snv, lod_indel) / ccf_filter),
+               aes(xintercept = crossover), linetype = "dotted", color = "gray40") +
+    geom_point(aes(color = timepoint, shape = limiting), size = 2.3, alpha = 0.85) +
+    facet_wrap(~ variant_class) +
+    scale_color_manual(values = c("Baseline" = "#9EC4DE", "Progression" = "#2C5F84")) +
+    scale_shape_manual(values = c("LoD" = 17, "CCF filter" = 16)) +
+    scale_x_continuous(labels = scales::percent, limits = c(0, 0.9)) +
+    scale_y_log10(labels = scales::percent, breaks = c(0.03, 0.05, 0.1, 0.2, 0.5)) +
+    labs(
+        title    = "Effective CCF floor per sample",
+        subtitle = "max(2 x LoD / TF, 3%); heterozygous variant, diploid region; dotted line: crossover TF",
+        x        = "Tumor fraction",
+        y        = "Minimal reportable CCF (log scale)",
+        color    = "Sample:",
+        shape    = "Floor set by:"
+    ) +
+    base_theme
+
+effective_floor_plot
+ggsave("results/figures/tumor_fraction_detection_effective_ccf_floor.pdf",
+       plot = effective_floor_plot, width = 8, height = 5)
+```
+
+## Part 2 — Biomarker cohort versus the rest of the SONIA population
+
+Baseline (T0) mFast-SeqS genome-wide aneuploidy scores are available for 409
+SONIA patients. The cohort's own baseline scores (`fastqseq_zscores.xlsx`) are
+used for the 35 cohort patients; they are excluded from the population file
+to form the comparison group. No population-wide mFast-SeqS data exist at
+progression.
+
+```{r population-data}
+population_fastseq_file <- "../results/fastseq/Fastseqresults_baseline260624_NW_population_409.xlsx"
+
+sonia_baseline_fastseq <- readxl::read_excel(population_fastseq_file, sheet = "Total") |>
+    transmute(patnr = as.character(patnr), sampleName_fastseq = Sample, zscore = fastseq)
+
+sonia_arm <- c(arm_A = "A", arm_B = "B") |>
+    purrr::imap(\(sheet, arm) {
+        readxl::read_excel(population_fastseq_file, sheet = sheet,
+                           range = readxl::cell_cols("A:B")) |>
+            mutate(arm = arm)
+    }) |>
+    bind_rows() |>
+    transmute(patnr = as.character(patnr), arm)
+
+cohort_baseline_fastseq <- fastqseq_zscores |>
+    filter(timepoint == "BL") |>
+    select(patnr, arm, sampleName_fastseq, zscore)
+
+# Concordance of cohort samples present in the population file
+cohort_baseline_fastseq |>
+    inner_join(sonia_baseline_fastseq, by = join_by(patnr), suffix = c("_cohort", "_population")) |>
+    mutate(same_sample = sampleName_fastseq_cohort == sampleName_fastseq_population) |>
+    summarize(
+        n_in_population = n(),
+        n_same_sample   = sum(same_sample),
+        max_abs_diff_same_sample = max(abs(zscore_cohort - zscore_population)[same_sample])
+    )
+
+population_fastseq <- bind_rows(
+    cohort_baseline_fastseq |> mutate(group = "cohort"),
+    sonia_baseline_fastseq |>
+        filter(!patnr %in% cohort_baseline_fastseq$patnr) |>
+        left_join(sonia_arm, by = join_by(patnr)) |>
+        mutate(group = "rest")
+) |>
+    mutate(group = factor(group, levels = c("cohort", "rest")))
+
+population_fastseq |> count(group, arm)
+```
+
+### Converting aneuploidy scores to tumor fraction
+
+The regression of ichorCNA tumor fraction on log10 aneuploidy score (fitted on
+the cohort samples with both measures, as used for imputation in the Methods)
+is applied to the population. The model is fitted on scores ≥ 4.5 and therefore
+extrapolates for the low-score population; estimates are truncated at 0 and
+should be interpreted as approximate.
+
+```{r tf-model}
+tf_model_data <- sample_tf |>
+    filter(!tf_imputed) |>
+    left_join(fastqseq_zscores, by = join_by(patnr, arm, timepoint))
+
+tf_model <- lm(tumorFractionEstimate ~ log10(zscore), data = tf_model_data)
+nrow(tf_model_data)
+summary(tf_model)$coefficients
+summary(tf_model)$r.squared
+
+population_fastseq <- population_fastseq |>
+    mutate(
+        tf_estimated = pmax(predict(tf_model, newdata = pick(zscore)), 0),
+        above_threshold = zscore >= zscore_threshold
+    )
+```
+
+### Summary and tests
+
+```{r population-tests}
+population_summary <- population_fastseq |>
+    group_by(group) |>
+    summarize(
+        n                 = n(),
+        median_zscore     = median(zscore),
+        iqr_zscore_low    = quantile(zscore, 0.25),
+        iqr_zscore_high   = quantile(zscore, 0.75),
+        n_above_threshold = sum(above_threshold),
+        pct_above_threshold = mean(above_threshold) * 100,
+        median_tf_estimated = median(tf_estimated),
+        .groups = "drop"
+    )
+
+population_summary
+
+wilcox.test(zscore ~ group, data = population_fastseq)
+
+# Against the rest of SONIA restricted to patients that would also have met the
+# mFast-SeqS threshold at baseline
+wilcox.test(zscore ~ group, data = population_fastseq |> filter(above_threshold))
+
+# Per arm
+population_fastseq |>
+    group_by(arm) |>
+    summarize(
+        n_cohort = sum(group == "cohort"),
+        n_rest   = sum(group == "rest"),
+        median_zscore_cohort = median(zscore[group == "cohort"]),
+        median_zscore_rest   = median(zscore[group == "rest"]),
+        p_value  = wilcox.test(zscore ~ group)$p.value,
+        .groups  = "drop"
+    )
+
+readr::write_csv(population_summary,
+                 "results/tables/tumor_fraction_detection_population_summary.csv")
+readr::write_csv(tf_tests,
+                 "results/tables/tumor_fraction_detection_tf_tests.csv")
+```
+
+```{r population-axis-labels}
+n_labels <- population_summary |>
+    mutate(label = paste0(population_labels[as.character(group)], "\n(n = ", n, ")"))
+group_axis_labels <- setNames(n_labels$label, n_labels$group)
+```
+
+```{r population-plot-panels, fig.width=9, fig.height=5.5}
+build_population_panel <- function(measure_col, y_label, log_scale) {
+    p <- population_fastseq |>
+        ggplot(aes(x = group, y = .data[[measure_col]], fill = group)) +
+        geom_violin(alpha = 0.4, color = NA, scale = "width") +
+        geom_boxplot(width = 0.18, outlier.shape = NA, fill = "white") +
+        geom_jitter(aes(color = group), width = 0.12, height = 0, size = 0.9, alpha = 0.6) +
+        scale_fill_manual(values = population_colors, guide = "none") +
+        scale_color_manual(values = population_colors, guide = "none") +
+        scale_x_discrete(labels = group_axis_labels) +
+        labs(x = NULL, y = y_label) +
+        base_theme
+
+    if (log_scale) {
+        p +
+            geom_hline(yintercept = zscore_threshold, linetype = "dashed") +
+            scale_y_log10()
+    } else {
+        p + scale_y_continuous(labels = scales::percent)
+    }
+}
+
+population_plot <- patchwork::wrap_plots(
+    build_population_panel("zscore", "mFast-SeqS aneuploidy score", log_scale = TRUE),
+    build_population_panel("tf_estimated", "Estimated tumor fraction (from mFast-SeqS)",
+                           log_scale = FALSE)
+) +
+    patchwork::plot_annotation(
+        title    = "Baseline ctDNA load: biomarker cohort versus rest of SONIA",
+        subtitle = paste0("Dashed line: selection threshold (aneuploidy score >= ",
+                          zscore_threshold, ")"),
+        theme    = theme(plot.title = element_text(size = 13, face = "bold", family = "Helvetica"))
+    )
+
+population_plot
+ggsave("results/figures/tumor_fraction_detection_cohort_vs_sonia.pdf",
+       plot = population_plot, width = 9, height = 5.5)
+```

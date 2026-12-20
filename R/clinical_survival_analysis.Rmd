@@ -177,6 +177,9 @@ km_pfs1 <- survminer::ggsurvplot(
     data         = SONIA_sample_data_merged,
     pval         = TRUE,
     risk.table   = "nrisk_cumcensor",
+    tables.theme = survminer::theme_survminer() +
+        theme(panel.grid = element_blank()),
+    fontsize       = 2.5,
     censor       = TRUE,
     conf.int     = TRUE,
     title        = "PFS in combination treatment and monotherapy arms",
@@ -198,7 +201,7 @@ km_pfs1 <- survminer::ggsurvplot(
         )
 )
 print(km_pfs1)
-ggpubr::ggexport(km_pfs1, filename = "results/figures/clinical_survival_pfs1_by_arm.pdf", width = 7, height = 5)
+ggpubr::ggexport(km_pfs1, filename = "results/figures/clinical_survival_pfs1_by_arm.pdf", width = 9, height = 5)
 ```
 
 ## 4. Overall survival: Arm A vs Arm B
@@ -220,6 +223,9 @@ km_os_bio <- survminer::ggsurvplot(
     data         = SONIA_sample_data_merged,
     pval         = TRUE,
     risk.table   = "nrisk_cumcensor",
+    tables.theme = survminer::theme_survminer() +
+        theme(panel.grid = element_blank()),
+    fontsize       = 2.5,
     censor       = TRUE,
     conf.int     = TRUE,
     title        = "OS in combination treatment and monotherapy arms",
@@ -241,7 +247,7 @@ km_os_bio <- survminer::ggsurvplot(
         )
 )
 print(km_os_bio)
-ggpubr::ggexport(km_os_bio, filename = "results/figures/clinical_survival_os_by_arm.pdf", width = 7, height = 5)
+ggpubr::ggexport(km_os_bio, filename = "results/figures/clinical_survival_os_by_arm.pdf", width = 9, height = 5)
 ```
 
 ## 5. Baseline characteristics: biomarker vs non-biomarker cohort
@@ -289,6 +295,9 @@ km_pfs1_comb <- survminer::ggsurvplot(
     data         = combined_data,
     pval         = TRUE,
     risk.table   = "nrisk_cumcensor",
+    tables.theme = survminer::theme_survminer() +
+        theme(panel.grid = element_blank()),
+    fontsize       = 2.5,
     censor       = TRUE,
     conf.int     = TRUE,
     title        = "PFS in biomarker and non-biomarker SONIA cohort",
@@ -310,7 +319,7 @@ km_pfs1_comb <- survminer::ggsurvplot(
         )
 )
 print(km_pfs1_comb)
-ggpubr::ggexport(km_pfs1_comb, filename = "results/figures/clinical_survival_pfs1_biomarker_vs_nonbiomarker.pdf", width = 7, height = 5)
+ggpubr::ggexport(km_pfs1_comb, filename = "results/figures/clinical_survival_pfs1_biomarker_vs_nonbiomarker.pdf", width = 9, height = 5)
 ```
 
 ## 7. Overall survival: biomarker vs non-biomarker cohort
@@ -324,12 +333,15 @@ print(round(summary(fit_os_grp)$table[, c("median", "0.95LCL", "0.95UCL")], 1))
 
 km_os_comb <- survminer::ggsurvplot(
     fit_os_grp,
-    data         = combined_data,
-    pval         = TRUE,
-    risk.table   = "nrisk_cumcensor",
-    censor       = TRUE,
-    conf.int     = TRUE,
-    title        = "OS in biomarker and non-biomarker SONIA cohort",
+    data           = combined_data,
+    pval           = TRUE,
+    risk.table     = "nrisk_cumcensor",
+    tables.theme   = survminer::theme_survminer() +
+        theme(panel.grid = element_blank()),
+    fontsize       = 2.5,
+    censor         = TRUE,
+    conf.int       = TRUE,
+    title          = "OS in biomarker and non-biomarker SONIA cohort",
     legend.title = "",
     legend.labs  = c("Biomarker cohort", "Non-biomarker cohort"),
     legend       = "none",
@@ -348,5 +360,10 @@ km_os_comb <- survminer::ggsurvplot(
         )
 )
 print(km_os_comb)
-ggpubr::ggexport(km_os_comb, filename = "results/figures/clinical_survival_os_biomarker_vs_nonbiomarker.pdf", width = 7, height = 5)
+ggpubr::ggexport(km_os_comb, filename = "results/figures/clinical_survival_os_biomarker_vs_nonbiomarker.pdf", width = 9, height = 5)
 ```
+
+```{r}
+
+```
+

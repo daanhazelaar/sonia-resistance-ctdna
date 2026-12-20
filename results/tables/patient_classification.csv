@@ -1,0 +1,36 @@
+Patient,Arm,Tumor fraction at progression (%),ESR1 mutations,ESR1 highest CCF (%),Acquired RB1 LoF mutation,Acquired chr13 loss (clear),APOBEC signature (pre-existing),ER subtype switch (fragmentomics),Evidence tier
+1070,Combination (AI + CDK4/6i),22.4,Tyr537Ser,92,-,-,-,-,Established
+145,Combination (AI + CDK4/6i),18.9,-,,Glu282Ter,-,-,-,Established
+226,Combination (AI + CDK4/6i),13.7,"Tyr537Ser, Asp538Gly",44,-,-,-,-,Established
+361,Combination (AI + CDK4/6i),9.8,Asp538Gly,17,-,-,-,-,Established
+485,Combination (AI + CDK4/6i),12.2,Asp538Gly,98,Leu389PhefsTer6,-,-,-,Established
+541,Combination (AI + CDK4/6i),10.1,-,,Glu275GlyfsTer5,-,-,yes,Established
+55,Combination (AI + CDK4/6i),42.2,"Val422del, Asp538Gly",68,-,yes,-,-,Established
+707,Combination (AI + CDK4/6i),32.6,Asp538Gly,8,-,-,-,-,Established
+708,Combination (AI + CDK4/6i),9.4,"Tyr537Asn, Asp538Gly",58,-,-,-,-,Established
+806,Combination (AI + CDK4/6i),28.4,-,,splice_donor_variant; Arg861GlufsTer12,-,-,-,Established
+871,Combination (AI + CDK4/6i),5.4,Tyr537Ser,39,-,-,-,-,Established
+897,Combination (AI + CDK4/6i),8.3,Tyr537Ser,17,-,-,-,-,Established
+934,Combination (AI + CDK4/6i),43.2,"Tyr537Asn, Tyr537Ser",22,-,-,-,-,Established
+958,Combination (AI + CDK4/6i),60.1,Tyr537Asn,4,-,yes,-,-,Established
+1040,Combination (AI + CDK4/6i),6.7,-,,-,-,-,yes,Exploratory
+624,Combination (AI + CDK4/6i),25.6,-,,-,-,yes,-,Exploratory
+874,Combination (AI + CDK4/6i),81.6,-,,-,-,yes,-,Exploratory
+1011,Combination (AI + CDK4/6i),13.3,-,,-,-,-,-,None identified
+476,Combination (AI + CDK4/6i),39.6,-,,-,-,-,-,None identified
+669,Combination (AI + CDK4/6i),22.2,-,,-,-,-,-,None identified
+769,Combination (AI + CDK4/6i),43.3,-,,-,-,-,-,None identified
+296,Monotherapy (AI),13.3,"Glu380Gln, Leu536Pro, Tyr537Asn, Asp538Gly",84,-,-,-,-,Established
+306,Monotherapy (AI),39.1,"Glu380Gln, Tyr537Asn, Asp538Gly",13,-,-,-,-,Established
+340,Monotherapy (AI),11.7,"Leu536His, Tyr537Asn, Asp538Gly",37,-,-,-,-,Established
+412,Monotherapy (AI),38.3,Tyr537Asn,9,-,-,-,-,Established
+435,Monotherapy (AI),34.8,Leu536His,8,-,-,-,-,Established
+520,Monotherapy (AI),6,"Tyr537Asn, Asp538Gly",26,-,-,-,-,Established
+570,Monotherapy (AI),13.6,Asp538Gly,57,-,-,-,-,Established
+600,Monotherapy (AI),36.7,"Leu536Pro, Asp538Gly",67,-,-,-,-,Established
+683,Monotherapy (AI),28.7,"Tyr537Asn, Asp538Gly",31,-,-,-,-,Established
+826,Monotherapy (AI),19.8,Asp538Gly,71,-,-,-,-,Established
+875,Monotherapy (AI),34.1,Asp538Gly,55,-,-,-,-,Established
+939,Monotherapy (AI),31.9,"Tyr537Asn, Asp538Gly",7,-,-,-,-,Established
+978,Monotherapy (AI),11,"Leu536Pro, Asp538Gly",50,-,-,-,-,Established
+942,Monotherapy (AI),12.7,-,,-,-,-,-,None identified

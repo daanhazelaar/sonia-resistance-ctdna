@@ -1,0 +1,9 @@
+diff_variant,n,set,timing
+BL,192,old (CCF>3%),NA
+PD,248,old (CCF>3%),NA
+both,121,old (CCF>3%),NA
+BL,89,new (LoD+CCF+power),lost
+BL,87,new (LoD+CCF+power),undetermined
+PD,170,new (LoD+CCF+power),acquired
+PD,63,new (LoD+CCF+power),undetermined
+both,123,new (LoD+CCF+power),maintained

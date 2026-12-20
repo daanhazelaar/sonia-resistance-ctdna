@@ -211,18 +211,20 @@ contributions_relative |>
         x     = "Sample",
         fill  = "Signature (proposed aetiology)"
     ) +
+    guides(fill = guide_legend(ncol = 2, title.position = "top")) +
     theme_light() +
     theme(
         plot.title       = element_text(size = 15, face = "bold"),
         axis.title       = element_text(size = 15, face = "bold"),
         axis.text.x      = element_text(size = 10),
+        legend.position  = "bottom",
         legend.title     = element_text(size = 10, face = "bold"),
         legend.text      = element_text(size = 8),
         legend.key.size  = unit(0.45, "cm"),
         strip.background = element_rect(fill = "lightgray"),
         strip.text       = element_text(color = "black", size = 10)
     )
-ggsave("results/figures/mutational_signatures_contributions_relative.pdf", plot = last_plot(), width = 10, height = 5)
+ggsave("results/figures/mutational_signatures_contributions_relative.pdf", plot = last_plot(), width = 7, height = 5)
 ```
 
 ```{r contributions-table}
@@ -237,8 +239,84 @@ fit_res$contribution |>
     arrange(sample, desc(relative_contribution))
 ```
 
+## Bootstrap uncertainty of signature contributions
 
-```{r}
+Signature exposures fitted on a targeted panel rest on few variants per sample.
+To quantify their uncertainty, the mutation matrix is resampled with
+replacement 1,000 times and refitted with strict refitting
+(`fit_to_signatures_bootstrapped`). Per signature and sample, the median
+relative contribution, its 95% percentile interval and the percentage of
+iterations in which the signature is assigned are reported.
 
+```{r bootstrap-fit}
+set.seed(1)
+bootstrap_fit <- MutationalPatterns::fit_to_signatures_bootstrapped(
+    mut_mat, cosmic_sig,
+    n_boots   = 1000,
+    method    = "strict",
+    max_delta = 0.004,
+    verbose   = FALSE
+)
+
+bootstrap_relative <- as.data.frame(bootstrap_fit) |>
+    tibble::rownames_to_column("iteration") |>
+    tidyr::pivot_longer(!iteration, names_to = "signature", values_to = "contribution") |>
+    mutate(sample = sub("_[0-9]+$", "", iteration)) |>
+    group_by(iteration) |>
+    mutate(relative_contribution = contribution / sum(contribution)) |>
+    ungroup()
+
+bootstrap_summary <- bootstrap_relative |>
+    group_by(sample, signature) |>
+    summarize(
+        median        = median(relative_contribution),
+        ci_low        = quantile(relative_contribution, 0.025),
+        ci_high       = quantile(relative_contribution, 0.975),
+        pct_assigned  = mean(relative_contribution > 0) * 100,
+        .groups = "drop"
+    ) |>
+    filter(pct_assigned > 0)
+
+colSums(mut_mat)
+
+bootstrap_summary |>
+    filter(signature %in% c("SBS1", "SBS2", "SBS3", "SBS5", "SBS13")) |>
+    mutate(across(c(median, ci_low, ci_high), \(x) round(x * 100)),
+           pct_assigned = round(pct_assigned)) |>
+    arrange(sample, signature) |>
+    as.data.frame()
+
+dir.create("results/tables", recursive = TRUE, showWarnings = FALSE)
+readr::write_csv(bootstrap_summary, "results/tables/mutational_signatures_bootstrap.csv")
+```
+
+```{r bootstrap-plot, fig.width=9, fig.height=5}
+bootstrap_plot <- bootstrap_summary |>
+    filter(pct_assigned >= 10) |>
+    ggplot(aes(x = median, y = signature, color = signature)) +
+    geom_errorbarh(aes(xmin = ci_low, xmax = ci_high), height = 0.3) +
+    geom_point(aes(size = pct_assigned)) +
+    facet_wrap(~sample, nrow = 1) +
+    scale_color_manual(values = sbs_colors, guide = "none") +
+    scale_size_continuous(range = c(1, 3.5), limits = c(10, 100), name = "Assigned in\niterations (%)") +
+    scale_x_continuous(labels = scales::percent, limits = c(0, 1)) +
+    labs(
+        title = "Bootstrap uncertainty of mutational signature contributions",
+        x     = "Relative contribution (median and 95% interval, 1,000 bootstraps)",
+        y     = NULL
+    ) +
+    theme_light() +
+    theme(
+        text             = element_text(size = 9, family = "Helvetica", face = "bold"),
+        plot.title       = element_text(size = 13, face = "bold"),
+        axis.title       = element_text(size = 11, face = "bold"),
+        strip.background = element_rect(fill = "lightgray"),
+        strip.text       = element_text(color = "black", size = 10),
+        legend.position  = "bottom"
+    )
+
+bootstrap_plot
+ggsave("results/figures/mutational_signatures_bootstrap.pdf",
+       plot = bootstrap_plot, width = 9, height = 5)
 ```
 

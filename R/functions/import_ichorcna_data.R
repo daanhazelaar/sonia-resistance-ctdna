@@ -1,15 +1,6 @@
 
 
 getEstimatesFromIchorCnaRdataFiles <- function(pathToSampleDir, binsize = 10^6){
-  
-  # pathToSampleDir <- "../runs/miracle_swgs_for_garbage_paper/results/ichorcna/L5730_swgs_ichorCNA_files"
-  
-  # pathToSampleDir <- pathToSampleDirIchorCNA_DELPHI_colo_swgs[1]
-  
-  # pathToSampleDir <- "./results/ichorcna_50kb/L9684_ichorCNA_files"
-  
-  # pathToSampleDir <- "./results/ichorcna_diff/patnr_55_diff_ichorCNA_files/"
-  
   sampleFilesIchorCNA <- paste0(pathToSampleDir, "/", list.files(pathToSampleDir))
   
   all_results_path <- sampleFilesIchorCNA |> 

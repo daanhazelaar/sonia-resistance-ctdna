@@ -21,11 +21,12 @@ arm_colors <- c("arm_A" = "#4E79A7", "arm_B" = "#F28E2B")
 arm_labels  <- c("arm_A" = "Combination (AI + CDK4/6i)", "arm_B" = "Monotherapy (AI)")
 
 mutation_label <- c(
-    "acquired"             = "Aquired",
-    "acquired_polyclonal"  = "Aquired multiple",
-    "acquired_maintained"  = "Aquired & maintained",
+    "acquired"             = "Acquired",
+    "acquired_polyclonal"  = "Acquired multiple",
+    "acquired_maintained"  = "Acquired & maintained",
     "maintained"           = "Maintained",
-    "maintained_polyclonal" = "Maintained multiple"
+    "maintained_polyclonal" = "Maintained multiple",
+    "undetermined"         = "Progression only, timing undetermined"
 )
 
 mutation_label_colors <- c(
@@ -33,13 +34,14 @@ mutation_label_colors <- c(
     "acquired_polyclonal"  = "#A05555",
     "acquired_maintained"  = "#F5CDD1",
     "maintained"           = "#3A7350",
-    "maintained_polyclonal" = "#B0BA93"
+    "maintained_polyclonal" = "#B0BA93",
+    "undetermined"         = "#BDBDBD"
 )
 
 focal_copy_number_labels <- c(
     "acquired_gain" = "Acquired gain",
     "stable_gain"   = "Stable gain",
-    "acquired_loss" = "Aquired loss",
+    "acquired_loss" = "Acquired loss",
     "stable_loss"   = "Stable loss"
 )
 
@@ -96,12 +98,364 @@ n_top_mut_compare <- bind_rows(lapply(top_genes, function(top_gene) {
 n_top_mut_compare |> mutate(p_adj = p.adjust(p_value, method = "fdr"))
 ```
 
-Fisher test for RB1 (hardcoded from manual curation):
-```{r rb1-fisher}
-mat <- matrix(c(7, 0, 14, 21), nrow = 2,
-              dimnames = list(Arm = c("Combination", "Monotherapy"),
-                              RB1 = c("Event", "No event")))
-fisher.test(mat)
+## RB1 events
+
+RB1 events are classified in `load_and_process_data.R` (`rb1_variant_calls`,
+`rb1_chr13_copy_number`, `rb1_patient_summary`). The primary endpoint is an RB1
+loss-of-function (LoF) mutation acquired at progression: a truncating or
+splice-site variant, or a missense variant classified as pathogenic by
+AlphaMissense, passing the standard filters (protein-altering, CCF > 3%).
+A second hit is a copy number ≤ 1 at the RB1 locus in the progression sample.
+Acquired chromosome 13 losses are reported descriptively.
+
+An earlier version of this notebook tested a composite of RB1 mutations and
+manually curated chr13 losses (7/21 vs 0/14) with a hardcoded matrix filled
+column-wise as `c(7, 0, 14, 21)`. This gave the monotherapy arm 21 instead of
+14 patients and a p value of 0.009; the correct p value is 0.027 (shown below).
+
+### All somatic RB1 calls
+
+```{r rb1-variant-calls}
+rb1_variant_calls |>
+    arrange(arm, patnr, timepoint) |>
+    mutate(across(c(vaf, ccf), \(x) round(x, 3))) |>
+    as.data.frame()
+
+# No RB1 calls of any kind (any timepoint, before filtering) in the monotherapy arm
+rb1_variant_calls |> count(arm, timepoint)
+```
+
+### RB1 locus and chromosome 13 copy number per patient
+
+```{r rb1-patient-summary}
+rb1_patient_summary |>
+    filter(acquired_lof_mutation | curated_chr13_loss |
+               !acquired_chr13_loss %in% c("no", "no (present at baseline)")) |>
+    select(patnr, arm, n_acquired_lof, rb1_locus_cn_BL, rb1_locus_cn_PD, rb1_second_hit,
+           tumor_fraction_BL, tumor_fraction_PD, chr13_median_cn_BL, chr13_median_cn_PD,
+           chr13_delta_rel_logR, chr13_expected_loss_logR, acquired_chr13_loss,
+           curated_chr13_loss) |>
+    mutate(across(where(is.double), \(x) round(x, 3))) |>
+    arrange(arm, patnr) |>
+    as.data.frame()
+
+# Single-copy loss of the RB1 locus at baseline (patients with sWGS)
+rb1_patient_summary |>
+    filter(!is.na(rb1_locus_cn_BL)) |>
+    group_by(arm) |>
+    summarize(
+        n_with_swgs         = n(),
+        n_rb1_locus_loss_BL = sum(rb1_locus_cn_BL <= 1),
+        n_rb1_locus_loss_PD = sum(rb1_locus_cn_PD <= 1),
+        .groups = "drop"
+    )
+```
+
+### Comparison between arms per definition
+
+```{r rb1-definitions}
+rb1_definitions <- rb1_patient_summary |>
+    mutate(
+        `Acquired LoF mutation (primary)`             = acquired_lof_mutation,
+        `Acquired LoF mutation + RB1 locus loss`      = rb1_second_hit,
+        `Acquired LoF mutation or clear chr13 loss`   = acquired_lof_mutation |
+            acquired_chr13_loss == "clear",
+        `Composite as originally reported`            = acquired_lof_mutation | curated_chr13_loss
+    ) |>
+    select(patnr, arm,
+           `Acquired LoF mutation (primary)`, `Acquired LoF mutation + RB1 locus loss`,
+           `Acquired LoF mutation or clear chr13 loss`, `Composite as originally reported`) |>
+    tidyr::pivot_longer(!c(patnr, arm), names_to = "definition", values_to = "event")
+
+rb1_tests <- rb1_definitions |>
+    group_by(definition) |>
+    summarize(
+        n_combination   = sum(event[arm == "arm_A"]),
+        n_monotherapy   = sum(event[arm == "arm_B"]),
+        fisher_p        = fisher.test(table(
+            factor(arm, levels = c("arm_A", "arm_B")),
+            factor(event, levels = c(TRUE, FALSE))
+        ))$p.value,
+        .groups = "drop"
+    ) |>
+    mutate(
+        combination = paste0(n_combination, "/", n_patients_arm_A, " (",
+                             round(n_combination / n_patients_arm_A * 100), "%)"),
+        monotherapy = paste0(n_monotherapy, "/", n_patients_arm_B, " (",
+                             round(n_monotherapy / n_patients_arm_B * 100), "%)"),
+        fisher_p    = signif(fisher_p, 2)
+    ) |>
+    select(definition, combination, monotherapy, fisher_p)
+
+rb1_tests
+
+dir.create("results/tables", recursive = TRUE, showWarnings = FALSE)
+readr::write_csv(rb1_tests, "results/tables/rb1_definitions_by_arm.csv")
+```
+
+### Clonality and zygosity of RB1 events
+
+For each acquired RB1 LoF mutation the cancer cell fraction (CCF) is computed
+from its VAF, the progression tumor fraction (ichorCNA) and the ichorCNA copy
+number at the RB1 locus (`CCF = VAF × (2(1 − TF) + TF × CN) / TF`, multiplicity
+1), with a 95% interval from the Clopper-Pearson interval of the VAF. For
+comparison, the VAF expected for a clonal mutation is also given.
+
+Zygosity: when the RB1 locus is already at a single copy in the baseline sample,
+a mutation acquired afterwards must lie on the retained allele, so cells carrying
+it have no wild-type RB1 (biallelic). With two copies and no second hit
+detected, the mutation is heterozygous (monoallelic).
+
+```{r rb1-clonality-mutations}
+ccf_from_vaf <- function(vaf, tf, cn) {
+    pmin(vaf * (2 * (1 - tf) + tf * cn) / tf, 1)
+}
+
+rb1_mutation_clonality <- rb1_variant_calls |>
+    filter(timepoint == "PD", acquired, passes_filters, loss_of_function) |>
+    left_join(
+        rb1_patient_summary |>
+            select(patnr, tumor_fraction_PD, rb1_locus_cn_BL, rb1_locus_cn_PD),
+        by = join_by(patnr)
+    ) |>
+    rowwise() |>
+    mutate(
+        alt_reads = round(vaf * depth),
+        vaf_ci    = list(binom.test(alt_reads, depth)$conf.int)
+    ) |>
+    ungroup() |>
+    mutate(
+        ccf_locus_cn        = ccf_from_vaf(vaf, tumor_fraction_PD, rb1_locus_cn_PD),
+        ccf_low             = ccf_from_vaf(purrr::map_dbl(vaf_ci, 1), tumor_fraction_PD, rb1_locus_cn_PD),
+        ccf_high            = ccf_from_vaf(purrr::map_dbl(vaf_ci, 2), tumor_fraction_PD, rb1_locus_cn_PD),
+        vaf_expected_clonal = tumor_fraction_PD / (2 * (1 - tumor_fraction_PD) + tumor_fraction_PD * rb1_locus_cn_PD),
+        clonality = ifelse(ccf_high < 0.8, "Subclonal", "Clonal or near-clonal"),
+        zygosity  = case_when(
+            rb1_locus_cn_BL <= 1 & rb1_locus_cn_PD <= 1 ~ "Biallelic (mutation on retained allele after pre-existing single-copy loss)",
+            rb1_locus_cn_PD >= 2                         ~ "Monoallelic (heterozygous; no second hit detected)",
+            .default = "Undetermined"
+        ),
+        variant = stringr::str_remove(proteinchange, "^NP_[0-9.]+:"),
+        variant = ifelse(is.na(variant), "Splice donor variant", variant)
+    )
+
+rb1_mutation_clonality_table <- rb1_mutation_clonality |>
+    transmute(
+        Patient = patnr,
+        Variant = variant,
+        Class   = variant_class,
+        `AlphaMissense` = am_score,
+        `Alt reads / depth` = paste0(alt_reads, "/", depth),
+        `VAF (%)` = round(vaf * 100, 2),
+        `Expected VAF if clonal (%)` = round(vaf_expected_clonal * 100, 1),
+        `Tumor fraction PD (%)` = round(tumor_fraction_PD * 100, 1),
+        `RB1 locus CN (BL / PD)` = paste0(rb1_locus_cn_BL, " / ", rb1_locus_cn_PD),
+        `CCF (%)` = round(ccf_locus_cn * 100),
+        `CCF 95% CI (%)` = paste0(round(ccf_low * 100), "-", round(ccf_high * 100)),
+        Clonality = clonality,
+        Zygosity  = zygosity
+    )
+
+rb1_mutation_clonality_table |> as.data.frame()
+```
+
+Acquired chromosome 13 losses: the fraction of tumor cells carrying the loss is
+estimated from the drop in chr13 log-ratio relative to the autosomal median,
+`f = 2 × (1 − 2^ΔlogR) / TF`, assuming a single-copy loss. These leave one
+wild-type RB1 copy (no RB1 mutation detected), i.e. monoallelic loss.
+
+```{r rb1-clonality-chr13}
+rb1_chr13_clonality <- rb1_patient_summary |>
+    filter(acquired_chr13_loss != "no",
+           acquired_chr13_loss != "no (present at baseline)",
+           acquired_chr13_loss != "not assessed (no sWGS)") |>
+    mutate(
+        cell_fraction_with_loss = ifelse(
+            acquired_chr13_loss == "clear",
+            pmin(2 * (1 - 2^chr13_delta_rel_logR) / tumor_fraction_PD, 1),
+            NA_real_
+        )
+    ) |>
+    transmute(
+        Patient = patnr,
+        Arm     = arm,
+        `Tumor fraction BL / PD (%)` = paste0(round(tumor_fraction_BL * 100), " / ", round(tumor_fraction_PD * 100)),
+        `chr13 CN BL / PD` = paste0(chr13_median_cn_BL, " / ", chr13_median_cn_PD),
+        `Δ relative logR chr13` = round(chr13_delta_rel_logR, 3),
+        `Expected Δ for clonal loss` = round(chr13_expected_loss_logR, 3),
+        Classification = acquired_chr13_loss,
+        `Tumor cells with loss (%)` = round(cell_fraction_with_loss * 100),
+        `RB1 mutation` = ifelse(acquired_lof_mutation, "yes", "no")
+    )
+
+rb1_chr13_clonality |> as.data.frame()
+
+readr::write_csv(rb1_mutation_clonality_table, "results/tables/rb1_mutation_clonality_zygosity.csv")
+readr::write_csv(rb1_chr13_clonality, "results/tables/rb1_chr13_loss_clonality.csv")
+```
+
+```{r rb1-clonality-plot, fig.width=8, fig.height=4}
+rb1_clonality_plot <- rb1_mutation_clonality |>
+    mutate(
+        label    = paste0(patnr, ": ", stringr::str_remove_all(variant, "p\\.\\(|\\)")),
+        zygosity = stringr::str_extract(zygosity, "^[A-Za-z]+")
+    ) |>
+    ggplot(aes(x = ccf_locus_cn, y = reorder(label, ccf_locus_cn), color = zygosity)) +
+    geom_vline(xintercept = 0.8, linetype = "dashed", color = "gray50") +
+    geom_errorbarh(aes(xmin = ccf_low, xmax = ccf_high), height = 0.25) +
+    geom_point(size = 2.8) +
+    scale_color_manual(values = c("Biallelic" = "#B2182B", "Monoallelic" = "#4E79A7")) +
+    scale_x_continuous(labels = scales::percent, limits = c(0, 1)) +
+    labs(
+        title = "Clonality of acquired RB1 loss-of-function mutations",
+        x     = "Cancer cell fraction (95% CI)",
+        y     = NULL,
+        color = "Zygosity:"
+    ) +
+    theme_light() +
+    theme(
+        text            = element_text(size = 9, family = "Helvetica", face = "bold"),
+        plot.title      = element_text(size = 13, face = "bold"),
+        axis.title      = element_text(size = 12, face = "bold"),
+        legend.position = "bottom"
+    )
+
+rb1_clonality_plot
+ggsave("results/figures/compare_arms_rb1_clonality.pdf",
+       plot = rb1_clonality_plot, width = 8, height = 4)
+```
+
+### Near-haploid and genome-doubled monotherapy patients
+
+Patients 942 and 340 change ichorCNA ploidy solution between baseline and
+progression (942: 2.4 → 1.8; 340: 1.7 → 2.4). If the log-ratio profiles
+themselves are nearly identical, the copy number shift reflects a different
+ploidy solution for the same genome, not a genome-wide change. chr13 is then
+classified from its log-ratio relative to the rest of the genome.
+
+```{r ploidy-solution-check}
+profile_concordance <- estimatesIchorCNA_sonia |>
+    filter(seqnames %in% paste0("chr", 1:22), !is.na(logR)) |>
+    select(patnr, arm, timepoint, bins, logR, Corrected_Copy_Number, ploidyEstimate) |>
+    tidyr::pivot_wider(names_from = timepoint,
+                       values_from = c(logR, Corrected_Copy_Number, ploidyEstimate)) |>
+    group_by(patnr, arm) |>
+    summarize(
+        ploidy_BL       = round(first(ploidyEstimate_BL), 2),
+        ploidy_PD       = round(first(ploidyEstimate_PD), 2),
+        logR_correlation = round(cor(logR_BL, logR_PD, use = "complete.obs"), 2),
+        cn_concordance   = round(mean(Corrected_Copy_Number_BL == Corrected_Copy_Number_PD, na.rm = TRUE), 2),
+        .groups = "drop"
+    )
+
+profile_concordance |> filter(patnr %in% c("942", "340")) |> as.data.frame()
+profile_concordance |> summarize(median_logR_correlation = median(logR_correlation),
+                                 median_cn_concordance   = median(cn_concordance))
+
+# chr13 relative to the genome in patient 942, per timepoint
+estimatesIchorCNA_sonia |>
+    filter(patnr == "942", seqnames %in% paste0("chr", 1:22), !is.na(logR)) |>
+    group_by(timepoint) |>
+    summarize(
+        chr13_rel_logR  = round(median(logR[seqnames == "chr13"]) - median(logR), 3),
+        chr13_median_cn = median(Corrected_Copy_Number[seqnames == "chr13"]),
+        frac_genome_cn1 = round(mean(Corrected_Copy_Number <= 1), 2),
+        .groups = "drop"
+    )
+```
+
+### RB1 events at baseline
+
+Reported for transparency; these are not acquired events.
+
+```{r rb1-baseline-events}
+rb1_variant_calls |>
+    filter(timepoint == "BL") |>
+    left_join(rb1_patient_summary |> select(patnr, rb1_locus_cn_BL, tumor_fraction_BL),
+              by = join_by(patnr)) |>
+    select(patnr, arm, proteinchange, variant_class, am_score, vaf, ccf,
+           passes_filters, rb1_locus_cn_BL, tumor_fraction_BL) |>
+    as.data.frame()
+```
+
+## Supplementary table — prevalence per arm for all panel genes
+
+Prevalence at progression of somatic protein-altering mutations (detected in the
+progression sample, CCF > 3%) per arm for every small-variant gene on the
+TruSight Oncology 500 ctDNA panel, with two-sided Fisher's exact tests between
+arms. Benjamini-Hochberg adjustment is applied over the genes mutated in at
+least one patient (`per_gene_tests`); genes without mutations in either arm are
+listed but not tested. ESR1 and RB1 were pre-specified hypotheses; the
+panel-wide comparison is exploratory.
+
+The panel gene list uses older HGNC symbols for six genes; these are mapped to
+the symbols used in the variant annotation. Three genes in the annotation are
+not panel targets (variants annotated to a gene adjacent to a panel target) and
+are flagged.
+
+```{r supplementary-table-panel-genes}
+panel_symbol_updates <- c(
+    "MLL"     = "KMT2A",
+    "PARK2"   = "PRKN",
+    "PAK7"    = "PAK5",
+    "FAM175A" = "ABRAXAS1",
+    "MRE11A"  = "MRE11",
+    "FAM123B" = "AMER1"
+)
+
+panel_small_variant_genes <- readxl::read_excel(
+    "../meta_data/gene_list_trusight_oncology_500_ctDNA_with_fusions.xlsx",
+    skip      = 2,
+    col_names = c("panel_symbol", "small_variants", "cnv", "fusions", "x5", "x6")
+) |>
+    filter(small_variants == "✓") |>
+    transmute(
+        panel_symbol,
+        genename = coalesce(unname(panel_symbol_updates[panel_symbol]), panel_symbol)
+    )
+
+nrow(panel_small_variant_genes)
+
+# Genes carrying a mutation that are not on the panel gene list
+setdiff(per_gene_tests$genename, panel_small_variant_genes$genename)
+
+supplementary_table_genes <- panel_small_variant_genes |>
+    full_join(per_gene_tests, by = join_by(genename)) |>
+    mutate(
+        on_panel     = !is.na(panel_symbol),
+        tested       = !is.na(p_value),
+        n_mut_A      = coalesce(n_mut_A, 0L),
+        n_mut_B      = coalesce(n_mut_B, 0L),
+        pct_A        = n_mut_A / n_patients_arm_A * 100,
+        pct_B        = n_mut_B / n_patients_arm_B * 100,
+        panel_symbol = ifelse(panel_symbol == genename, NA, panel_symbol)
+    ) |>
+    arrange(p_value, genename) |>
+    transmute(
+        Gene                                  = genename,
+        `Panel gene list symbol`              = panel_symbol,
+        `On panel`                            = ifelse(on_panel, "yes", "no (adjacent to panel target)"),
+        `Combination n mutated`               = n_mut_A,
+        `Combination N`                       = as.integer(n_patients_arm_A),
+        `Combination prevalence (%)`          = round(pct_A, 1),
+        `Monotherapy n mutated`               = n_mut_B,
+        `Monotherapy N`                       = as.integer(n_patients_arm_B),
+        `Monotherapy prevalence (%)`          = round(pct_B, 1),
+        `Odds ratio (combination vs mono)`    = signif(odds_ratio, 3),
+        `OR 95% CI lower`                     = signif(conf_low, 3),
+        `OR 95% CI upper`                     = signif(conf_high, 3),
+        `Fisher p (nominal)`                  = signif(p_value, 3),
+        `Fisher p (Benjamini-Hochberg)`       = signif(p_adj, 3)
+    )
+
+supplementary_table_genes |> count(`On panel`, tested = !is.na(`Fisher p (nominal)`))
+supplementary_table_genes |> head(15) |> as.data.frame()
+
+dir.create("results/tables", recursive = TRUE, showWarnings = FALSE)
+readr::write_csv(supplementary_table_genes,
+                 "results/tables/supplementary_table_gene_prevalence_by_arm.csv", na = "")
+writexl::write_xlsx(supplementary_table_genes,
+                    "results/tables/supplementary_table_gene_prevalence_by_arm.xlsx")
 ```
 
 ## Oncoplot — tornado chart
@@ -121,7 +475,15 @@ percentage_labels <- n_mutations_per_patient |>
     mutate(
         perc_mutations_per_arm = round(ifelse(arm == "arm_A", n_mutations_per_arm / 21, -n_mutations_per_arm / 14) * 100),
         perc_label = paste0(abs(perc_mutations_per_arm), "%"),
-        x = ifelse(arm == "arm_A", perc_mutations_per_arm + 11, perc_mutations_per_arm - 11)
+        # labels of long bars go inside the bar (white) so they stay within the axis
+        inside     = abs(perc_mutations_per_arm) > 85,
+        x          = case_when(
+            inside & arm == "arm_A" ~ perc_mutations_per_arm - 14,
+            inside                  ~ perc_mutations_per_arm + 14,
+            arm == "arm_A"          ~ perc_mutations_per_arm + 11,
+            .default                = perc_mutations_per_arm - 11
+        ),
+        text_color = ifelse(inside, "white", "black")
     )
 
 n_mutations_per_patient |>
@@ -137,7 +499,8 @@ n_mutations_per_patient |>
     scale_fill_manual(labels = mutation_label, values = mutation_label_colors) +
     geom_vline(xintercept = 0, color = "black", linewidth = 0.3) +
     geom_text(data = percentage_labels,
-              aes(x = x, y = reorder(genename, gene_order, decreasing = FALSE), label = perc_label)) +
+              aes(x = x, y = reorder(genename, gene_order, decreasing = FALSE), label = perc_label,
+                  color = I(text_color))) +
     labs(title = "", x = "% Patients", y = "Genes", fill = "Alterations") +
     theme_light() +
     ggplot2::theme(
@@ -160,11 +523,9 @@ n_mutations_per_patient_at_PD <- somatic_tso500_PD_trace_variants_paired |>
     right_join(top_genes_alteration, by = join_by(genename)) |>
     left_join(patient_order_somatic_variants, by = join_by(patnr, arm)) |>
     left_join(mutation_labels, by = join_by(patnr, genename, arm)) |>
-    group_by(patnr, arm, genename, diff_variant) |>
-    summarize(n_mututation_at_PD = n(), .groups = "drop") |>
-    mutate(n_mututation_at_PD = ifelse(diff_variant == "both", ceiling(n_mututation_at_PD / 2), n_mututation_at_PD)) |>
+    # one PD row per variant, so count distinct variants per gene
     group_by(patnr, arm, genename) |>
-    summarize(n_mututation_at_PD = sum(n_mututation_at_PD), .groups = "drop")
+    summarize(n_mututation_at_PD = n_distinct(positionComplete, na.rm = TRUE), .groups = "drop")
 
 somatic_tso500_PD_trace_variants_paired |>
     right_join(top_genes_alteration, by = join_by(genename)) |>
@@ -182,7 +543,8 @@ somatic_tso500_PD_trace_variants_paired |>
     ggplot2::geom_tile(aes(fill = as.factor(mutation_label)), color = "gray", linewidth = 0.1) +
     geom_text(aes(label = round(n_mututation_at_PD, 2)), color = "white", size = 2.5, na.rm = TRUE) +
     scale_fill_manual(labels = mutation_label, values = mutation_label_colors,
-                      na.value = "white", na.translate = TRUE) +
+                      na.value = "white", na.translate = TRUE,
+                      breaks = names(mutation_label)) +
     facet_grid(~arm, scales = "free", space = "free", labeller = labeller(arm = arm_labels)) +
     labs(title = "Maintained and acquired mutations", x = "Patient ID", y = "Genes", fill = "Alterations") +
     theme_light() +
@@ -408,7 +770,8 @@ oncoplot_tile <- somatic_tso500_PD_trace_variants_paired |>
     ggplot2::geom_tile(aes(fill = as.factor(mutation_label)), color = "gray", linewidth = 0.1) +
     geom_text(aes(label = round(n_mututation_at_PD, 2)), color = "white", size = 2.5, na.rm = TRUE) +
     scale_fill_manual(labels = mutation_label, values = mutation_label_colors,
-                      na.value = "white", na.translate = TRUE) +
+                      na.value = "white", na.translate = TRUE,
+                      breaks = names(mutation_label)) +
     facet_grid(~arm, scales = "free", space = "free", labeller = labeller(arm = arm_labels)) +
     labs(title = "Maintained and acquired mutations", x = "Patient ID", y = "Genes", fill = "Alterations") +
     theme_light() +
@@ -437,7 +800,8 @@ frequency_bar <- n_mutations_per_patient |>
     scale_fill_manual(labels = mutation_label, values = mutation_label_colors) +
     geom_vline(xintercept = 0, color = "black", linewidth = 0.3) +
     geom_text(data = percentage_labels,
-              aes(x = x, y = reorder(genename, gene_order, decreasing = FALSE), label = perc_label),
+              aes(x = x, y = reorder(genename, gene_order, decreasing = FALSE), label = perc_label,
+                  color = I(text_color)),
               size = 2) +
     labs(x = "% Patients", y = "", fill = "Alterations") +
     theme_light() +

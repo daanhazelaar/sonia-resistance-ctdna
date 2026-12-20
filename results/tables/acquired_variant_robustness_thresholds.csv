@@ -1,0 +1,13 @@
+min_alt_reads,power_cut,status,n_variants,n_robust,pct_robust,n_esr1_acquired_robust,n_esr1_acquired,n_rb1_acquired_robust,n_rb1_acquired
+2,0.8,Acquired,233,182,78.1,40,40,7,8
+2,0.8,Lost,176,102,58,0,0,0,0
+2,0.95,Acquired,233,164,70.4,39,40,5,8
+2,0.95,Lost,176,82,46.6,0,0,0,0
+3,0.8,Acquired,233,170,73,40,40,5,8
+3,0.8,Lost,176,89,50.6,0,0,0,0
+3,0.95,Acquired,233,147,63.1,38,40,4,8
+3,0.95,Lost,176,75,42.6,0,0,0,0
+5,0.8,Acquired,233,141,60.5,37,40,4,8
+5,0.8,Lost,176,74,42,0,0,0,0
+5,0.95,Acquired,233,118,50.6,35,40,2,8
+5,0.95,Lost,176,69,39.2,0,0,0,0

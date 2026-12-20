@@ -1,0 +1,6 @@
+Patient,Variant,Class,AlphaMissense,Alt reads / depth,VAF (%),Expected VAF if clonal (%),Tumor fraction PD (%),RB1 locus CN (BL / PD),CCF (%),CCF 95% CI (%),Clonality,Zygosity
+485,p.(Leu389PhefsTer6),Truncating,NA,17/731,2.33,6.5,12.2,1 / 1,36,21-57,Subclonal,Biallelic (mutation on retained allele after pre-existing single-copy loss)
+806,Splice donor variant,Splice site,NA,5/395,1.27,16.6,28.4,1 / 1,8,2-18,Subclonal,Biallelic (mutation on retained allele after pre-existing single-copy loss)
+806,p.(Arg861GlufsTer12),Truncating,NA,5/328,1.52,16.6,28.4,1 / 1,9,3-21,Subclonal,Biallelic (mutation on retained allele after pre-existing single-copy loss)
+541,p.(Glu275GlyfsTer5),Truncating,NA,6/511,1.17,5.3,10.1,1 / 1,22,8-48,Subclonal,Biallelic (mutation on retained allele after pre-existing single-copy loss)
+145,p.(Glu282Ter),Truncating,NA,5/707,0.71,9.5,18.9,2 / 2,8,2-17,Subclonal,Monoallelic (heterozygous; no second hit detected)

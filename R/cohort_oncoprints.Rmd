@@ -507,3 +507,87 @@ all_alterations |>
                        values_from = c(n_alterations, n_patients)) |>
     as.data.frame()
 ```
+
+## Per-patient classification of alterations at progression
+
+Each patient is classified by the strongest level of evidence among the
+alterations detected in the progression sample:
+
+- **Established**: an ESR1 mutation detected at progression, or an acquired RB1
+  loss-of-function mutation (`rb1_patient_summary`, see `load_and_process_data.R`).
+- **Exploratory**: no established alteration, but an APOBEC-dominated mutational
+  signature (present already at baseline; patients selected for signature analysis in
+  `mutational_signatures.Rmd`) or an ER-negative fragmentomic prediction at
+  progression (Griffin outlier samples, `outlier_samples`).
+- **None identified**: neither.
+
+Acquired chromosome 13 losses are listed descriptively and do not contribute to the
+classification.
+
+```{r patient-classification}
+# Patients whose samples were selected for signature fitting because of high
+# mutation counts and in which SBS2/SBS13 dominated (mutational_signatures.Rmd)
+apobec_patients <- c("624", "874")
+
+er_switch_patients <- meta_data |>
+    filter(timepoint == "PD", sampleName_shWGS %in% outlier_samples) |>
+    pull(patnr)
+
+esr1_at_progression <- somatic_tso500_PD_trace_variants_paired |>
+    filter(genename == "ESR1") |>
+    mutate(variant = stringr::str_remove_all(proteinchange, "^NP_[0-9.]+:p\\.\\(|\\)")) |>
+    group_by(patnr) |>
+    summarize(
+        esr1_variants = paste(variant, collapse = ", "),
+        esr1_max_ccf  = max(ccf_PD, na.rm = TRUE),
+        .groups = "drop"
+    )
+
+patient_classification <- meta_data |>
+    distinct(patnr, arm) |>
+    left_join(tumor_fraction |> filter(timepoint == "PD") |> select(patnr, tumorFractionEstimate),
+              by = join_by(patnr)) |>
+    left_join(esr1_at_progression, by = join_by(patnr)) |>
+    left_join(rb1_patient_summary |>
+                  select(patnr, acquired_lof_mutation, acquired_lof_variants, acquired_chr13_loss),
+              by = join_by(patnr)) |>
+    mutate(
+        esr1_mutation = !is.na(esr1_variants),
+        apobec        = patnr %in% apobec_patients,
+        er_switch     = patnr %in% er_switch_patients,
+        tier = case_when(
+            esr1_mutation | acquired_lof_mutation ~ "Established",
+            apobec | er_switch                    ~ "Exploratory",
+            .default                              = "None identified"
+        ),
+        tier = factor(tier, levels = c("Established", "Exploratory", "None identified"))
+    ) |>
+    arrange(arm, tier, patnr)
+
+patient_classification_table <- patient_classification |>
+    transmute(
+        Patient = patnr,
+        Arm     = unname(arm_labels[arm]),
+        `Tumor fraction at progression (%)` = round(tumorFractionEstimate * 100, 1),
+        `ESR1 mutations`        = coalesce(esr1_variants, "-"),
+        `ESR1 highest CCF (%)`  = ifelse(esr1_mutation, round(esr1_max_ccf * 100), NA),
+        `Acquired RB1 LoF mutation` = ifelse(acquired_lof_mutation,
+                                             stringr::str_remove_all(acquired_lof_variants, "p\\.\\(|\\)"),
+                                             "-"),
+        `Acquired chr13 loss (clear)` = ifelse(acquired_chr13_loss %in% "clear", "yes", "-"),
+        `APOBEC signature (pre-existing)` = ifelse(apobec, "yes", "-"),
+        `ER subtype switch (fragmentomics)` = ifelse(er_switch, "yes", "-"),
+        `Evidence tier` = as.character(tier)
+    )
+
+patient_classification_table |> as.data.frame()
+
+patient_classification |>
+    count(tier, arm) |>
+    tidyr::pivot_wider(names_from = arm, values_from = n, values_fill = 0) |>
+    mutate(total = arm_A + arm_B, pct_total = round(total / nrow(patient_classification) * 100))
+
+dir.create("results/tables", recursive = TRUE, showWarnings = FALSE)
+readr::write_csv(patient_classification_table, "results/tables/patient_classification.csv", na = "")
+writexl::write_xlsx(patient_classification_table, "results/tables/patient_classification.xlsx")
+```

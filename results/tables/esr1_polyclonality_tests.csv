@@ -1,0 +1,16 @@
+patnr,patnr_label,vaf1,vaf2,depth,count_wt,count_mut1,count_mut2,binomial_p,"Dirichlet (1, 0.1, 0.1)","Uniform (1, 1, 1)","Jeffreys (0.5, 0.5, 0.5)",binomial_p_bh,binomial_class
+296,296 (L536P-D538G),0.0028,0.056,1776,1672,5,99,9.540110163496706e-24,Different prevalence,Different prevalence,Different prevalence,1.431016524524506e-22,Different prevalence
+296,296 (Y537N-D538G),0.0062,0.056,1776,1666,11,99,7.369793042206766e-19,Different prevalence,Different prevalence,Different prevalence,5.5273447816550745e-18,Different prevalence
+600,600 (L536P-D538G),0.0211,0.1221,998,855,21,122,1.648651156005235e-18,Different prevalence,Different prevalence,Different prevalence,8.243255780026175e-18,Different prevalence
+683,683 (D538G-Y537N),0.0193,0.0518,1039,965,20,54,9.612986582365384e-5,Different prevalence,Different prevalence,Different prevalence,3.604869968387019e-4,Different prevalence
+708,708 (D538G-Y537N),0.0071,0.0272,843,814,6,23,0.002315700054168705,Different prevalence,Different prevalence,Different prevalence,0.006947100162506116,Different prevalence
+306,306 (Y537N-D538G),0.015,0.0245,1596,1533,24,39,0.07692583360960956,Not distinguishable,Not distinguishable,Not distinguishable,0.1923145840240239,Not distinguishable
+340,340 (Y537N-L536H),0.0107,0.0214,653,632,7,14,0.1892471313476562,Not distinguishable,Not distinguishable,Not distinguishable,0.39396286010742215,Not distinguishable
+296,296 (L536P-Y537N),0.0028,0.0062,1776,1760,5,11,0.21011352539062514,Not distinguishable,Not distinguishable,Not distinguishable,0.39396286010742215,Not distinguishable
+934,934 (Y537N-Y537S),0.0376,0.0476,798,730,30,38,0.3961248402970304,Not distinguishable,Not distinguishable,Not distinguishable,0.6602080671617173,Not distinguishable
+340,340 (D538G-L536H),0.0154,0.0214,653,629,10,14,0.5412561893463133,Not distinguishable,Not distinguishable,Not distinguishable,0.8118842840194699,Not distinguishable
+340,340 (Y537N-D538G),0.0107,0.0154,653,636,7,10,0.6290588378906251,Not distinguishable,Not distinguishable,Not distinguishable,0.8578075062144888,Not distinguishable
+226,226 (Y537S-D538G),0.0248,0.03,566,535,14,17,0.720100131817163,Not distinguishable,Not distinguishable,Not distinguishable,0.9001251647714538,Not distinguishable
+939,939 (Y537N-D538G),0.0091,0.0115,871,853,8,10,0.8145294189453126,Not distinguishable,Not distinguishable,Not distinguishable,0.9398416372445914,Not distinguishable
+520,520 (D538G-Y537N),0.0072,0.0078,1393,1372,10,11,1,Not distinguishable,Not distinguishable,Not distinguishable,1,Not distinguishable
+978,978 (D538G-L536P),0.0265,0.0273,1132,1071,30,31,1,Not distinguishable,Not distinguishable,Not distinguishable,1,Not distinguishable

@@ -371,7 +371,8 @@ ggsave("results/figures/compare_within_arm_cn_total_per_patient.pdf", plot = las
 
 ```{r alteration-frequency-helpers}
 # shared helper: builds "both" category without consequence filter,
-# keeping one row per variant (PD timepoint) with CCF > 3% at both timepoints.
+# keeping one row per variant (PD timepoint) passing the LoD and CCF > 3% filters
+# at either timepoint.
 # the original script never applied protein_coding_consequences to "both" variants.
 build_somatic_both <- function(data) {
     data |>
@@ -383,8 +384,9 @@ build_somatic_both <- function(data) {
         select(patnr, sampleName_tso500, timepoint, arm, genename, diff_variant, status,
                positionComplete, position, proteinchange, varianttype, refcall, altcall,
                consequence, vaf_BL, vaf_PD, cn_BL, cn_PD, ccf_BL, ccf_PD, depth,
-               tumorFractionEstimate) |>
-        filter(ccf_BL > 0.03 & ccf_PD > 0.03)
+               tumorFractionEstimate, pass_BL, pass_PD) |>
+        filter(pass_BL | pass_PD) |>
+        select(!c(pass_BL, pass_PD))
 }
 
 # shared columns selected for BL/PD variants
@@ -477,17 +479,17 @@ freq_plot(variants_fig2,
 ggsave("results/figures/compare_within_arm_alteration_frequency_protein_altering.pdf", plot = last_plot(), width = 10, height = 8)
 ```
 
-### All protein-altering variants, CCF > 3%
+### All protein-altering variants, VAF >= LoD and CCF > 3%
 
 ```{r alteration-frequency-ccf-cutoff}
 somatic_bl_fig3 <- trace_variants_paired |>
     filter(diff_variant == "BL", status == "Somatic",
-           consequence %in% protein_coding_consequences, ccf_BL > 0.03) |>
+           consequence %in% protein_coding_consequences, pass_BL) |>
     select(all_of(variant_cols))
 
 somatic_pd_fig3 <- trace_variants_paired |>
     filter(diff_variant == "PD", status == "Somatic",
-           consequence %in% protein_coding_consequences, ccf_PD > 0.03) |>
+           consequence %in% protein_coding_consequences, pass_PD) |>
     select(all_of(variant_cols))
 
 variants_fig3 <- bind_rows(somatic_bl_fig3, somatic_pd_fig3, build_somatic_both(trace_variants_paired)) |>

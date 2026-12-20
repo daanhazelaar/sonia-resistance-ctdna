@@ -1,0 +1,6 @@
+Patient,Arm,Tumor fraction BL / PD (%),chr13 CN BL / PD,Δ relative logR chr13,Expected Δ for clonal loss,Classification,Tumor cells with loss (%),RB1 mutation
+55,arm_A,26 / 42,2 / 1,-0.316,-0.342,clear,93,no
+897,arm_A,36 / 8,2 / 1,0.058,-0.061,copy number call only,NA,no
+958,arm_A,49 / 60,2 / 1,-0.341,-0.515,clear,70,no
+826,arm_B,0 / 20,2 / 1,-0.163,-0.15,baseline uninformative,NA,no
+942,arm_B,16 / 13,2 / 1,-0.011,-0.095,copy number call only,NA,no

@@ -107,6 +107,49 @@ esr1_annotated |>
     summarize(n_patients_multi_esr1 = n(), .groups = "drop")
 ```
 
+## ESR1 LBD variants — comparison between arms
+
+Per LBD variant, the number of patients carrying it at progression is compared
+between arms with a two-sided Fisher's exact test. The denominator is the number
+of patients with at least one ESR1 LBD mutation in each arm (as in the butterfly
+chart), so each patient counts once per variant. P values are adjusted with
+Benjamini-Hochberg over the LBD variants tested.
+
+```{r esr1-lbd-variant-tests}
+esr1_lbd_variant_tests <- esr1_annotated |>
+    distinct(patnr, arm, proteinchange_one_letter, aa_residue) |>
+    count(proteinchange_one_letter, aa_residue, arm) |>
+    tidyr::pivot_wider(names_from = arm, values_from = n, values_fill = 0) |>
+    rowwise() |>
+    mutate(
+        fisher = list(fisher.test(matrix(
+            c(arm_A, n_esr1_arm_A - arm_A,
+              arm_B, n_esr1_arm_B - arm_B),
+            nrow = 2, byrow = TRUE
+        ))),
+        p_value = fisher$p.value
+    ) |>
+    ungroup() |>
+    mutate(p_adj_bh = p.adjust(p_value, method = "BH")) |>
+    arrange(aa_residue, proteinchange_one_letter) |>
+    transmute(
+        `ESR1 LBD variant`                     = proteinchange_one_letter,
+        `Combination n`                        = arm_A,
+        `Combination N (ESR1 LBD mutated)`     = n_esr1_arm_A,
+        `Combination (%)`                      = round(arm_A / n_esr1_arm_A * 100, 1),
+        `Monotherapy n`                        = arm_B,
+        `Monotherapy N (ESR1 LBD mutated)`     = n_esr1_arm_B,
+        `Monotherapy (%)`                      = round(arm_B / n_esr1_arm_B * 100, 1),
+        `Fisher p (nominal)`                   = signif(p_value, 3),
+        `Fisher p (Benjamini-Hochberg)`        = signif(p_adj_bh, 3)
+    )
+
+esr1_lbd_variant_tests |> as.data.frame()
+
+dir.create("results/tables", recursive = TRUE, showWarnings = FALSE)
+readr::write_csv(esr1_lbd_variant_tests, "results/tables/esr1_lbd_variant_tests_by_arm.csv")
+```
+
 ## ESR1 mutation distribution
 
 ```{r ccf-heatmap}
@@ -326,7 +369,7 @@ classify_patients <- function(df, alpha = 0.05, n_sim = 10000) {
                 p_value < 0.01  ~ sprintf("%.3f", p_value),
                 TRUE            ~ sprintf("%.2f", p_value)
             ),
-            classification = ifelse(p_value < alpha, "Likely subclonal", "Likely biallelic")
+            classification = ifelse(p_value < alpha, "Different prevalence", "Not distinguishable")
         ) |>
         ungroup()
 }
@@ -376,7 +419,7 @@ ggplot() +
     ) +
     scale_x_log10() +
     scale_color_manual(
-        values = c("Likely subclonal" = "steelblue", "Likely biallelic" = "forestgreen")
+        values = c("Different prevalence" = "steelblue", "Not distinguishable" = "forestgreen")
     ) +
     facet_wrap(~patnr_label, scales = "free") +
     labs(
@@ -401,13 +444,13 @@ results_empirical |>
     geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "grey50") +
     geom_point(size = 4, alpha = 0.8) +
     ggrepel::geom_label_repel(
-        aes(label = ifelse(classification == "Likely subclonal", patnr_label, NA)),
+        aes(label = ifelse(classification == "Different prevalence", patnr_label, NA)),
         size = 3, box.padding = 1, point.padding = 0.5,
         segment.color = "grey40", min.segment.length = 0,
         max.overlaps = Inf, fill = "white", show.legend = FALSE, na.rm = TRUE
     ) +
     scale_color_manual(
-        values = c("Likely subclonal" = "steelblue", "Likely biallelic" = "forestgreen")
+        values = c("Different prevalence" = "steelblue", "Not distinguishable" = "forestgreen")
     ) +
     labs(
         title = "VAF comparison of co-occurring ESR1 LBD mutations",
@@ -474,7 +517,7 @@ results_bayesian <- vaf_pairs |>
             posterior_diff,
             ~ 2 * min(mean(.x >= 0), mean(.x <= 0))
         ),
-        classification = ifelse(is_subclonal, "Likely subclonal", "Likely biallelic")
+        classification = ifelse(is_subclonal, "Different prevalence", "Not distinguishable")
     )
 
 cat("Subclonal pairs:", sum(results_bayesian$is_subclonal), "/", nrow(results_bayesian), "\n")
@@ -616,7 +659,7 @@ results_bayesian |>
         max.overlaps = Inf, fill = "white", show.legend = FALSE, na.rm = TRUE
     ) +
     scale_color_manual(
-        values = c("Likely subclonal" = "steelblue", "Likely biallelic" = "forestgreen")
+        values = c("Different prevalence" = "steelblue", "Not distinguishable" = "forestgreen")
     ) +
     labs(
         title = "Bayesian analysis of co-occurring ESR1 LBD mutations",
@@ -634,6 +677,181 @@ results_bayesian |>
         strip.text       = element_text(color = "black", size = 10)
     )
 ggsave("results/figures/esr1_alterations_ccf_scatter_bayesian.pdf", plot = last_plot(), width = 7, height = 6)
+```
+
+## Robustness of the prevalence comparison
+
+Unequal read proportions of two ESR1 variants (diploid ESR1) show that they are not
+present in the same cells at the same fraction; equal proportions are not evidence of
+biallelic mutation. Below, (1) the observed pairs are tested without a prior (exact
+binomial test of the two mutant read counts, Benjamini-Hochberg adjusted) and with
+alternative Dirichlet priors, and (2) simulations assess the false-positive rate and
+power of both tests across the tumor fractions, depths and CCFs in the cohort.
+
+### Prior-free test and prior sensitivity
+
+```{r prevalence-tests-observed}
+alternative_priors <- list(
+    "Dirichlet (1, 0.1, 0.1)" = c(1, 0.1, 0.1),
+    "Uniform (1, 1, 1)"       = c(1, 1, 1),
+    "Jeffreys (0.5, 0.5, 0.5)" = c(0.5, 0.5, 0.5)
+)
+
+set.seed(42)
+prevalence_tests <- results_bayesian |>
+    select(patnr, patnr_label, vaf1, vaf2, depth, count_wt, count_mut1, count_mut2) |>
+    rowwise() |>
+    mutate(
+        binomial_p = binom.test(count_mut1, count_mut1 + count_mut2, p = 0.5)$p.value,
+        purrr::map_dfc(alternative_priors, \(prior) {
+            bayesian_subclonal_test(count_wt, count_mut1, count_mut2, alpha = prior)$is_subclonal
+        })
+    ) |>
+    ungroup() |>
+    mutate(
+        binomial_p_bh  = p.adjust(binomial_p, method = "BH"),
+        binomial_class = ifelse(binomial_p_bh < 0.05, "Different prevalence", "Not distinguishable"),
+        across(all_of(names(alternative_priors)),
+               \(x) ifelse(x, "Different prevalence", "Not distinguishable"))
+    ) |>
+    arrange(binomial_p)
+
+prevalence_tests |>
+    mutate(across(c(binomial_p, binomial_p_bh), \(x) signif(x, 2))) |>
+    as.data.frame()
+
+dir.create("results/tables", recursive = TRUE, showWarnings = FALSE)
+readr::write_csv(prevalence_tests, "results/tables/esr1_polyclonality_tests.csv")
+```
+
+### Simulation of the ability to detect different prevalence
+
+Read counts are simulated for two heterozygous variants in diploid ESR1
+(`VAF = TF × CCF / 2`) from a multinomial (wild-type, mutation 1, mutation 2), across
+the tumor fractions, depths and CCFs observed in the cohort. A ratio of 1 gives the
+false-positive rate; ratios above 1 give power. Both the Bayesian test (prior
+(1, 0.1, 0.1)) and the exact binomial test (unadjusted, α = 0.05) are evaluated.
+
+```{r prevalence-simulation}
+n_replicates_simulation <- 300
+
+simulation_grid <- tidyr::expand_grid(
+    tumor_fraction = c(0.10, 0.25, 0.40),
+    depth          = c(500, 1000, 1500),
+    ccf1           = c(0.05, 0.10, 0.20, 0.50),
+    ccf_ratio      = c(1, 1.5, 2, 3, 5)
+) |>
+    mutate(ccf2 = pmin(ccf1 * ccf_ratio, 1)) |>
+    filter(ccf1 * ccf_ratio <= 1)
+
+simulate_detection <- function(tumor_fraction, depth, ccf1, ccf2, n_replicates) {
+    vaf1 <- tumor_fraction * ccf1 / 2
+    vaf2 <- tumor_fraction * ccf2 / 2
+    counts <- rmultinom(n_replicates, depth, c(1 - vaf1 - vaf2, vaf1, vaf2))
+
+    bayes_detected <- apply(counts, 2, \(x) {
+        bayesian_subclonal_test(x[1], x[2], x[3], n_samples = 2000)$is_subclonal
+    })
+    binomial_detected <- apply(counts, 2, \(x) {
+        x[2] + x[3] > 0 && binom.test(x[2], x[2] + x[3], p = 0.5)$p.value < 0.05
+    })
+
+    tibble::tibble(
+        bayesian_rate = mean(bayes_detected),
+        binomial_rate = mean(binomial_detected)
+    )
+}
+
+set.seed(2026)
+simulation_results <- simulation_grid |>
+    rowwise() |>
+    mutate(simulate_detection(tumor_fraction, depth, ccf1, ccf2, n_replicates_simulation)) |>
+    ungroup()
+
+# False-positive rate (equal prevalence)
+simulation_results |>
+    filter(ccf_ratio == 1) |>
+    summarize(
+        bayesian_fpr_median = median(bayesian_rate), bayesian_fpr_max = max(bayesian_rate),
+        binomial_fpr_median = median(binomial_rate), binomial_fpr_max = max(binomial_rate)
+    )
+
+# Power per ratio and CCF of the lower-prevalence variant, over all TF/depth settings
+simulation_results |>
+    filter(ccf_ratio > 1) |>
+    group_by(ccf_ratio, ccf1) |>
+    summarize(
+        bayesian_power_min = min(bayesian_rate),
+        bayesian_power_median = median(bayesian_rate),
+        binomial_power_median = median(binomial_rate),
+        .groups = "drop"
+    ) |>
+    as.data.frame()
+
+readr::write_csv(simulation_results, "results/tables/esr1_polyclonality_simulation.csv")
+```
+
+```{r prevalence-simulation-plot, fig.width=10, fig.height=8}
+observed_pairs_on_grid <- results_bayesian |>
+    left_join(
+        esr1_annotated |> distinct(patnr, tumorFractionEstimate),
+        by = join_by(patnr)
+    ) |>
+    mutate(
+        ccf_low   = pmin(ccf_PD_vaf1, ccf_PD_vaf2),
+        ccf_high  = pmax(ccf_PD_vaf1, ccf_PD_vaf2),
+        ccf_ratio_observed = ccf_high / ccf_low,
+        # nearest simulated tumor fraction, depth, CCF and ratio
+        tumor_fraction = c(0.10, 0.25, 0.40)[findInterval(tumorFractionEstimate, c(0, 0.175, 0.325))],
+        depth          = c(500, 1000, 1500)[findInterval(depth, c(0, 750, 1250))],
+        x_cell = findInterval(ccf_low, c(0, 0.075, 0.15, 0.35)),
+        y_cell = findInterval(ccf_ratio_observed, c(0, 1.25, 1.75, 2.5, 4))
+    )
+
+observed_pairs_on_grid |>
+    select(patnr_label, tumorFractionEstimate, ccf_low, ccf_ratio_observed, classification) |>
+    mutate(across(where(is.double), \(x) round(x, 3))) |>
+    as.data.frame()
+
+facet_labels <- labeller(
+    depth          = \(x) paste0("Depth ", x, "x"),
+    tumor_fraction = \(x) paste0("TF ", as.numeric(x) * 100, "%")
+)
+
+simulation_plot <- simulation_results |>
+    ggplot(aes(x = factor(ccf1), y = factor(ccf_ratio), fill = binomial_rate)) +
+    geom_tile(color = "white") +
+    geom_text(aes(label = round(binomial_rate * 100)), size = 2.6) +
+    geom_point(
+        data = observed_pairs_on_grid,
+        aes(x = x_cell, y = y_cell, shape = classification),
+        inherit.aes = FALSE, size = 2.5,
+        position = position_jitter(width = 0.2, height = 0.2, seed = 1)
+    ) +
+    facet_grid(depth ~ tumor_fraction, labeller = facet_labels) +
+    scale_fill_gradient(low = "white", high = "#4E79A7", labels = scales::percent,
+                        limits = c(0, 1), name = "Detection rate") +
+    scale_shape_manual(values = c("Different prevalence" = 17, "Not distinguishable" = 1),
+                       name = "Observed pairs:") +
+    labs(
+        title = "Simulated detection of different prevalence of two ESR1 variants",
+        subtitle = "Exact binomial test of mutant read counts; row 1 = equal CCF (false-positive rate); observed pairs in nearest grid cell",
+        x = "CCF of the lower-prevalence variant",
+        y = "CCF ratio (higher / lower)"
+    ) +
+    theme_light() +
+    theme(
+        text             = element_text(size = 9, family = "Helvetica", face = "bold"),
+        plot.title       = element_text(size = 13, face = "bold"),
+        axis.title       = element_text(size = 11, face = "bold"),
+        strip.background = element_rect(fill = "lightgray"),
+        strip.text       = element_text(color = "black", size = 9),
+        legend.position  = "bottom"
+    )
+
+simulation_plot
+ggsave("results/figures/esr1_alterations_polyclonality_simulation.pdf",
+       plot = simulation_plot, width = 10, height = 8)
 ```
 
 

@@ -9,3 +9,10 @@ data/
 
 # OS
 .DS_Store
+
+# Editor swap files
+*.swp
+
+# Local scratch
+*.textClipping
+R/learning/

@@ -1,0 +1,90 @@
+---
+title: "Variant calling thresholds (supplementary figure)"
+output: html_document
+date: "2026-12-01"
+---
+
+Supplementary figure: VAF against tumor fraction for every protein-altering
+call, with the limit of detection (LoD) and the CCF > 3% boundary used for
+variant filtering. Thresholds come from `R/functions/variant_timing.R` via the
+loader.
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+knitr::opts_knit$set(root.dir = normalizePath(".."))
+library(dplyr)
+library(ggplot2)
+```
+
+```{r load-data, include=FALSE}
+source("R/load_and_process_data.R")
+dir.create("results/figures", recursive = TRUE, showWarnings = FALSE)
+```
+
+```{r theme}
+base_theme <- theme_light() +
+    theme(
+        text             = element_text(size = 9, family = "Helvetica"),
+        plot.title       = element_text(size = 11, face = "bold"),
+        axis.title       = element_text(size = 9, face = "bold"),
+        strip.background = element_rect(fill = "lightgray"),
+        strip.text       = element_text(color = "black", size = 9),
+        legend.position  = "bottom"
+    )
+
+class_levels <- c("SNV", "Indel/MNV")
+to_class <- function(varianttype) {
+    factor(ifelse(varianttype == "SNV", "SNV", "Indel/MNV"), levels = class_levels)
+}
+```
+
+## VAF versus tumor fraction for all protein-altering calls
+
+One point per call per sample. The CCF > 3% boundary is drawn for a
+heterozygous variant in a diploid region (`VAF = 0.03 x TF / 2`); calls in
+copy-number-altered regions can lie on either side of it.
+
+```{r vaf-thresholds}
+protein_altering_calls <- trace_variants_paired |>
+    filter(status == "Somatic", consequence %in% protein_coding_consequences) |>
+    mutate(
+        vaf   = ifelse(timepoint == "BL", vaf_BL, vaf_PD),
+        ccf   = ifelse(timepoint == "BL", ccf_BL, ccf_PD),
+        tf    = ifelse(timepoint == "BL", tf_BL, tf_PD),
+        variant_class = to_class(varianttype),
+        outcome = case_when(
+            vaf < lod          ~ "Below LoD",
+            ccf <= ccf_filter  ~ "CCF <= 3%",
+            .default           = "Retained"
+        ),
+        outcome = factor(outcome, levels = c("Retained", "CCF <= 3%", "Below LoD"))
+    )
+
+protein_altering_calls |> count(variant_class, outcome)
+
+lod_lines <- tibble(variant_class = factor(class_levels, levels = class_levels),
+                    lod = c(lod_snv, lod_indel))
+ccf_boundary <- tidyr::expand_grid(tf = seq(0.03, 0.9, by = 0.005),
+                                   variant_class = factor(class_levels, levels = class_levels)) |>
+    mutate(vaf = ccf_filter * tf / 2)
+
+vaf_thresholds_plot <- ggplot(protein_altering_calls, aes(x = tf, y = vaf)) +
+    geom_point(aes(color = outcome), size = 0.9, alpha = 0.6) +
+    geom_hline(data = lod_lines, aes(yintercept = lod, linetype = "LoD")) +
+    geom_line(data = ccf_boundary, aes(x = tf, y = vaf, linetype = "CCF = 3%")) +
+    facet_wrap(~ variant_class) +
+    scale_color_manual(values = c("Retained" = "#4E79A7", "CCF <= 3%" = "#F28E2B",
+                                  "Below LoD" = "#BAB0AC")) +
+    scale_linetype_manual(values = c("LoD" = "dashed", "CCF = 3%" = "dotted")) +
+    scale_x_continuous(labels = scales::percent, limits = c(0, 0.9)) +
+    scale_y_log10(labels = scales::percent, breaks = c(0.001, 0.002, 0.005, 0.01, 0.05, 0.2, 0.5)) +
+    labs(title = "VAF and tumor fraction of all protein-altering calls",
+         x = "Tumor fraction", y = "VAF (log scale)", color = NULL, linetype = NULL) +
+    guides(color = guide_legend(override.aes = list(size = 2, alpha = 1))) +
+    base_theme
+```
+
+```{r save, fig.width=8, fig.height=5}
+vaf_thresholds_plot
+ggsave("results/figures/variant_calling_thresholds.pdf", plot = vaf_thresholds_plot, width = 8, height = 5)
+```

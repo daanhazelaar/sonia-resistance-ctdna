@@ -1,0 +1,3 @@
+filter_set,n_calls,n_acquired,n_lost,n_undetermined,n_maintained,max_calls_patient,esr1_combination,esr1_monotherapy,esr1_p,rb1_lof_combination,rb1_lof_monotherapy,rb1_p
+LoD + CCF > 3% (main),532,170,89,150,123,83,11,13,0.023,4,0,0.13
+LoD only,653,195,110,224,124,139,11,13,0.023,4,0,0.13
